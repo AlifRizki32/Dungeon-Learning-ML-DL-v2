@@ -1,16 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { ALL_RELICS, ALL_TOPICS, FLOORS } from '../data/roadmap.js';
+import { AnimatePresence, m } from 'framer-motion';
+import { ALL_RELICS, ALL_TOPICS, CORE_BOSS_IDS, FLOORS } from '../data/roadmap';
 import { useGameStore } from '../store/useGameStore';
+import { useFloorContent } from '../game/contentLoader';
 import { getLevelProgress, isFloorUnlocked } from '../game/formulas';
 import {
   areAllReflectionsAnswered,
   canCompleteTowerQuest,
   canTickTowerStep,
   canUnlockCerminPuncak,
-  FLOOR6_CONTENT,
   Floor1TopicContent,
   formatCertificateSummaryText,
+  getFloor6Content,
   getTowerQuestStepProgress,
   getTowerQuestStatus,
   TOWER_RELICS,
@@ -25,7 +26,9 @@ import {
   PixelLockSprite,
   RelicSprite,
 } from '../components/PixelSprites';
-import { useSound } from '../hooks/useSound.js';
+import { useSound } from '../hooks/useSound';
+import { usePerformanceMode } from '../hooks/usePerformanceMode';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 
 /**
  * Short flavor line per landing (max 2 sentences, in Indonesian, no new technical claims).
@@ -56,6 +59,9 @@ function formatIndonesianDate(isoString: string | null): string {
 }
 
 export const TowerPage: React.FC = () => {
+  const floor6State = useFloorContent(6);
+  const floor6Content = getFloor6Content();
+
   const playerName = useGameStore((s) => s.playerName);
   const avatarId = useGameStore((s) => s.avatarId);
   const xp = useGameStore((s) => s.xp);
@@ -68,7 +74,8 @@ export const TowerPage: React.FC = () => {
   const specialization = useGameStore((s) => s.specialization);
   const certificateIssuedAt = useGameStore((s) => s.certificateIssuedAt);
   const evidenceNotes = useGameStore((s) => s.evidenceNotes);
-  const reduceMotion = useGameStore((s) => s.reduceMotion);
+  const { isLowSpec } = usePerformanceMode();
+  const reduceMotion = useReducedMotion() || isLowSpec;
 
   const toggleTowerStep = useGameStore((s) => s.toggleTowerStep);
   const setSpecialization = useGameStore((s) => s.setSpecialization);
@@ -80,11 +87,17 @@ export const TowerPage: React.FC = () => {
 
   const { playClick, playVictory, playSpellCast } = useSound();
 
+  const coreDefeatedBossCount = CORE_BOSS_IDS.filter((id) =>
+    defeatedBosses.includes(id)
+  ).length;
+  const coreCompletedRoomsCount = ALL_TOPICS.filter((t) =>
+    completedRooms.includes(t.id)
+  ).length;
   const towerUnlocked = isFloorUnlocked(6, defeatedBosses);
   const summitUnlocked = canUnlockCerminPuncak(towerCompleted);
   const allReflectionsDone = areAllReflectionsAnswered(reflections);
 
-  // Active selection in the vertical climb: 'm1'..'m7' or 'summit'
+  // Active selection in the vertical climb: canonical 'm1'..'m7' or 'summit'
   const [activeLandingId, setActiveLandingId] = useState<string>('m1');
   const [climbDirection, setClimbDirection] = useState<1 | -1>(1);
   // Active tab inside each tower quest panel: 'panduan' (shown first) or 'langkah'
@@ -127,7 +140,7 @@ export const TowerPage: React.FC = () => {
     setActiveQuestTab('panduan');
   };
 
-  const activeQuest = FLOOR6_CONTENT.quests.find((q) => q.id === activeLandingId);
+  const activeQuest = floor6Content.quests.find((q) => q.id === activeLandingId);
   const levelInfo = getLevelProgress(xp);
   const totalRelicsAvailable = ALL_RELICS.length + TOWER_RELICS.length;
 
@@ -135,7 +148,7 @@ export const TowerPage: React.FC = () => {
     const res = completeTowerQuest(questId);
     if (res.xpGained > 0 && res.relicName) {
       playVictory();
-      const q = FLOOR6_CONTENT.quests.find((item) => item.id === questId);
+      const q = floor6Content.quests.find((item) => item.id === questId);
       setRelicBanner({
         questId,
         questTitle: q?.title || questId,
@@ -145,7 +158,7 @@ export const TowerPage: React.FC = () => {
     }
   };
 
-  const prompts = FLOOR6_CONTENT.guardian.reflectionPrompts;
+  const prompts = floor6Content.guardian.reflectionPrompts;
   const currentPrompt = prompts[activePromptIndex] || prompts[0];
   const currentReflectionText = reflections[currentPrompt.id] || '';
   const canProceedPrompt = currentReflectionText.trim().length > 0;
@@ -171,14 +184,14 @@ export const TowerPage: React.FC = () => {
       playerName,
       level: levelInfo.level,
       levelTitle: levelInfo.title,
-      roomsDefeated: completedRooms.length,
+      roomsDefeated: coreCompletedRoomsCount,
       totalRooms: ALL_TOPICS.length,
-      bossesDefeated: defeatedBosses.length,
-      totalBosses: 5,
+      bossesDefeated: coreDefeatedBossCount,
+      totalBosses: CORE_BOSS_IDS.length,
       relicsCount: relics.length,
       totalRelics: totalRelicsAvailable,
       towerQuestsCompleted: towerCompleted.length,
-      totalTowerQuests: FLOOR6_CONTENT.quests.length,
+      totalTowerQuests: floor6Content.quests.length,
       specialization,
       issuedDateFormatted: formatIndonesianDate(
         certificateIssuedAt || new Date().toISOString()
@@ -230,9 +243,13 @@ export const TowerPage: React.FC = () => {
   return (
     <div
       className="w-full max-w-6xl mx-auto px-3 pb-16 space-y-6 tower-night-sky rounded-none p-3 sm:p-5 border-2 border-[#f5b935]"
-      style={{
-        backgroundPosition: `0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px 0px`,
-      }}
+      style={
+        isLowSpec
+          ? undefined
+          : {
+              backgroundPosition: `0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px ${parallaxY}px, 0px 0px`,
+            }
+      }
     >
       {/* Hidden textarea fallback for clipboard copy */}
       <textarea
@@ -246,7 +263,7 @@ export const TowerPage: React.FC = () => {
       {/* Celebratory "RELIK DITEMUKAN!" Banner (Variant of "MANTRA DIPELAJARI!") */}
       <AnimatePresence>
         {relicBanner && (
-          <motion.div
+          <m.div
             initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: -12 }}
             animate={reduceMotion ? { opacity: 1 } : { opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0 }}
@@ -282,7 +299,7 @@ export const TowerPage: React.FC = () => {
                 LANJUT MENDAKI ✓
               </button>
             </div>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
 
@@ -294,22 +311,22 @@ export const TowerPage: React.FC = () => {
               <CerminPuncakSprite state={summitUnlocked ? 'speaking' : 'idle'} size={52} />
             </div>
             <div>
-              <div className="inline-block px-2 py-0.5 bg-[#0d0a1a] border border-[#f5b935] font-pixel text-[9px] text-[#f5b935] mb-1">
-                LANTAI 6 — ENDGAME · AKSEN EMAS (#F5B935)
+              <div className="inline-block px-2 py-0.5 bg-[#0d0a1a] border border-[#f5b935] font-pixel text-[10px] text-[#f5b935] mb-1">
+                LANTAI 6 — ENDGAME · MENARA MASTER
               </div>
               <h1 className="font-pixel text-sm sm:text-lg text-[#f4f1ea]">
                 Menara Master: Jalan Menuju Master
               </h1>
               <p className="font-vt text-xl text-[#f5b935] mt-1">
-                7 Tantangan Panjang (+150 XP / Quest) &amp; Penjaga Akhir: {FLOOR6_CONTENT.guardian.name}
+                7 Tantangan Panjang (+150 XP / Quest) &amp; Penjaga Akhir: {floor6Content.guardian.name}
               </p>
             </div>
           </div>
 
           <div className="bg-[#0d0a1a] border-2 border-[#f5b935] px-4 py-3 text-right shrink-0">
-            <div className="font-pixel text-[10px] text-[#b3aad1]">PROGRES MENARA</div>
+            <div className="font-pixel text-[10px] text-[#c0b8dd]">PROGRES MENARA</div>
             <div className="font-pixel text-base text-[#f5b935] mt-1 tabular-nums">
-              {towerCompleted.length}/{FLOOR6_CONTENT.quests.length} QUEST
+              {towerCompleted.length}/{floor6Content.quests.length} QUEST
             </div>
             <div className="font-vt text-lg text-[#38d864] tabular-nums">
               Total Bonus: +{towerCompleted.length * 150} XP
@@ -323,12 +340,12 @@ export const TowerPage: React.FC = () => {
             PESAN PENJAGA MENARA:
           </div>
           <p className="font-vt text-xl text-[#f4f1ea] leading-relaxed">
-            {FLOOR6_CONTENT.intro}
+            {floor6Content.intro}
           </p>
         </div>
       </section>
 
-      {/* LOCKED TOWER VIEW: When fewer than 5 bosses are defeated */}
+      {/* LOCKED TOWER VIEW: When fewer than 5 core bosses are defeated */}
       {!towerUnlocked ? (
         <div className="space-y-6 no-print">
           <section
@@ -347,14 +364,14 @@ export const TowerPage: React.FC = () => {
               <div className="inline-flex items-center gap-2 px-3 py-1 bg-[#0d0a1a] border-2 border-[#f5b935]">
                 <PixelLockSprite size={18} />
                 <span className="font-pixel text-xs sm:text-sm text-[#f5b935] tabular-nums">
-                  Boss dikalahkan: {defeatedBosses.length}/5
+                  Boss dikalahkan: {coreDefeatedBossCount}/{CORE_BOSS_IDS.length}
                 </span>
               </div>
               <h2 className="font-pixel text-xs sm:text-sm text-[#f4f1ea]">
                 PINTU MENARA MASTER MASIH TERKUNCI
               </h2>
-              <p className="font-vt text-xl text-[#b3aad1] max-w-2xl mx-auto">
-                Kalahkan kelima Boss Lantai (Lantai 1 sampai Lantai 5) untuk membuka segel pintu Menara Master. Di bawah ini adalah pratinjau baca-saja dari 7 quest yang menantimu di dalam menara.
+              <p className="font-vt text-xl text-[#c0b8dd] max-w-2xl mx-auto">
+                Kalahkan kelima Boss Lantai Inti (Lantai 1 sampai Lantai 5) untuk membuka segel pintu Menara Master. Di bawah ini adalah pratinjau baca-saja dari 7 quest yang menantimu di dalam menara.
               </p>
             </div>
 
@@ -369,7 +386,7 @@ export const TowerPage: React.FC = () => {
                       playClick();
                       selectFloor(f.id);
                     }}
-                    className={`pixel-btn px-3 py-2 font-pixel text-[9px] ${
+                    className={`pixel-btn px-3 py-2 font-pixel text-[10px] ${
                       done
                         ? 'bg-[#132924] text-[#38d864] border-[#38d864]'
                         : 'bg-[#1f193d] text-[#f5b935] border-[#f5b935]'
@@ -392,17 +409,17 @@ export const TowerPage: React.FC = () => {
                 <h2 className="font-pixel text-xs sm:text-sm text-[#f5b935]">
                   PRATINJAU 7 QUEST MENARA MASTER (BACA-SAJA)
                 </h2>
-                <p className="font-vt text-lg text-[#b3aad1]">
-                  Daftar cek langkah, pemilihan spesialisasi, dan Cermin Puncak akan terbuka setelah 5/5 Boss dikalahkan.
+                <p className="font-vt text-lg text-[#c0b8dd]">
+                  Daftar cek langkah, pemilihan spesialisasi, dan Cermin Puncak akan terbuka setelah 5/5 Boss Inti dikalahkan.
                 </p>
               </div>
-              <span className="font-pixel text-[9px] text-[#f5b935] bg-[#0d0a1a] border border-[#f5b935] px-2.5 py-1">
+              <span className="font-pixel text-[10px] text-[#f5b935] bg-[#0d0a1a] border border-[#f5b935] px-2.5 py-1">
                 MODE PRATINJAU
               </span>
             </div>
 
             <div className="space-y-3">
-              {[...FLOOR6_CONTENT.quests].reverse().map((quest) => {
+              {[...floor6Content.quests].reverse().map((quest) => {
                 const landingNumber = Number(quest.id.replace('m', ''));
                 return (
                   <div
@@ -411,22 +428,22 @@ export const TowerPage: React.FC = () => {
                   >
                     <div>
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="font-pixel text-[9px] text-[#f5b935]">
+                        <span className="font-pixel text-[10px] text-[#f5b935]">
                           LANTAI MENARA {landingNumber} · {quest.id.toUpperCase()}
                         </span>
-                        <span className="font-vt text-base text-[#b3aad1]">
+                        <span className="font-vt text-base text-[#c0b8dd]">
                           · Hadiah: +{quest.xp} XP &amp; Relik {quest.relic}
                         </span>
                       </div>
                       <h3 className="font-pixel text-xs sm:text-sm text-[#f4f1ea]">
                         {quest.title}
                       </h3>
-                      <p className="font-vt text-xl text-[#b3aad1] mt-1 leading-snug">
+                      <p className="font-vt text-xl text-[#c0b8dd] mt-1 leading-snug">
                         {quest.summary}
                       </p>
                     </div>
                     <div className="shrink-0 self-start sm:self-center">
-                      <span className="font-pixel text-[9px] text-[#64748b] border border-[#3a306e] px-2.5 py-1">
+                      <span className="font-pixel text-[10px] text-[#a8b3cf] border border-[#5c4e99] px-2.5 py-1">
                         TERKUNCI
                       </span>
                     </div>
@@ -449,11 +466,11 @@ export const TowerPage: React.FC = () => {
                 <h2 className="font-pixel text-xs text-[#f5b935]">
                   MENARA VERTIKAL (BEBAS URUTAN)
                 </h2>
-                <p className="font-vt text-lg text-[#b3aad1]">
+                <p className="font-vt text-lg text-[#c0b8dd]">
                   Daki dari lantai dasar (m1) hingga puncak (m7), kerjakan dalam urutan apa pun.
                 </p>
               </div>
-              <span className="font-pixel text-[9px] text-[#38d864] tabular-nums">
+              <span className="font-pixel text-[10px] text-[#38d864] tabular-nums">
                 {towerCompleted.length}/7
               </span>
             </div>
@@ -467,7 +484,7 @@ export const TowerPage: React.FC = () => {
                   ? 'bg-[#241b2f] border-[#f5b935] shadow-[0_0_0_2px_#f5b935]'
                   : summitUnlocked
                   ? 'bg-[#16112b] border-[#38d864] hover:border-[#f5b935]'
-                  : 'bg-[#0d0a1a] border-[#3a306e] opacity-75'
+                  : 'bg-[#0d0a1a] border-[#3a306e] opacity-85'
               }`}
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -482,13 +499,13 @@ export const TowerPage: React.FC = () => {
                   )}
                 </div>
                 <div className="min-w-0">
-                  <div className="font-pixel text-[9px] text-[#f5b935]">
+                  <div className="font-pixel text-[10px] text-[#f5b935]">
                     PUNCAK MENARA · PENJAGA AKHIR
                   </div>
                   <div className="font-pixel text-xs text-[#f4f1ea] truncate">
-                    {FLOOR6_CONTENT.guardian.name}
+                    {floor6Content.guardian.name}
                   </div>
-                  <div className="font-vt text-base text-[#b3aad1]">
+                  <div className="font-vt text-base text-[#c0b8dd]">
                     {certificateIssuedAt
                       ? 'Piagam Diterbitkan ★'
                       : summitUnlocked
@@ -498,12 +515,12 @@ export const TowerPage: React.FC = () => {
                 </div>
               </div>
               <span
-                className={`font-pixel text-[8px] px-2 py-1 border shrink-0 ${
+                className={`font-pixel text-[10px] px-2 py-1 border shrink-0 ${
                   certificateIssuedAt
                     ? 'bg-[#132924] text-[#38d864] border-[#38d864]'
                     : summitUnlocked
                     ? 'bg-[#0d0a1a] text-[#f5b935] border-[#f5b935]'
-                    : 'bg-[#0d0a1a] text-[#64748b] border-[#3a306e]'
+                    : 'bg-[#0d0a1a] text-[#a8b3cf] border-[#5c4e99]'
                 }`}
               >
                 {certificateIssuedAt ? 'PIAGAM ✓' : summitUnlocked ? 'TERBUKA' : '7/7 QUEST'}
@@ -517,8 +534,8 @@ export const TowerPage: React.FC = () => {
 
             {/* 7 Quest Landings rendered from top (m7) to bottom (m1) so visually it is a vertical tower climb from bottom to top */}
             <div className="space-y-2.5">
-              {[...FLOOR6_CONTENT.quests].reverse().map((quest, revIdx) => {
-                const landingNum = FLOOR6_CONTENT.quests.length - revIdx;
+              {[...floor6Content.quests].reverse().map((quest, revIdx) => {
+                const landingNum = floor6Content.quests.length - revIdx;
                 const progress = getTowerQuestStepProgress(quest.id, towerSteps);
                 const status = getTowerQuestStatus(quest.id, towerSteps, towerCompleted);
                 const isSelected = activeLandingId === quest.id;
@@ -543,13 +560,13 @@ export const TowerPage: React.FC = () => {
                           <RelicSprite iconType={`tower-${quest.id}`} size={28} />
                         </div>
                         <div className="min-w-0">
-                          <div className="font-pixel text-[9px] text-[#f5b935]">
+                          <div className="font-pixel text-[10px] text-[#f5b935]">
                             LANTAI MENARA {landingNum} · {quest.id.toUpperCase()}
                           </div>
                           <div className="font-pixel text-xs text-[#f4f1ea] leading-snug">
                             {quest.title}
                           </div>
-                          <div className="font-vt text-base text-[#b3aad1] tabular-nums">
+                          <div className="font-vt text-base text-[#c0b8dd] tabular-nums">
                             Langkah: {progress.ticked}/{progress.total} · Relik: {quest.relic}
                           </div>
                         </div>
@@ -557,17 +574,17 @@ export const TowerPage: React.FC = () => {
 
                       <div className="flex flex-col items-end gap-1 shrink-0">
                         <span
-                          className={`font-pixel text-[8px] px-2 py-0.5 border ${
+                          className={`font-pixel text-[10px] px-2 py-0.5 border ${
                             status === 'Selesai'
                               ? 'bg-[#0a1714] text-[#38d864] border-[#38d864]'
                               : status === 'Berjalan'
                               ? 'bg-[#0d1b2a] text-[#3ac5eb] border-[#3ac5eb]'
-                              : 'bg-[#120d26] text-[#b3aad1] border-[#5c4e99]'
+                              : 'bg-[#120d26] text-[#c0b8dd] border-[#5c4e99]'
                           }`}
                         >
                           {status}
                         </span>
-                        <span className="font-pixel text-[9px] text-[#f5b935] tabular-nums">
+                        <span className="font-pixel text-[10px] text-[#f5b935] tabular-nums">
                           {progress.ticked}/{progress.total}
                         </span>
                       </div>
@@ -592,7 +609,7 @@ export const TowerPage: React.FC = () => {
           <div className="lg:col-span-7">
             <AnimatePresence mode="wait">
               {activeLandingId !== 'summit' && activeQuest ? (
-                <motion.section
+                <m.section
                   key={activeQuest.id}
                   initial={
                     reduceMotion
@@ -630,35 +647,23 @@ export const TowerPage: React.FC = () => {
                     const hasQuestChunks = questChunks.length > 0;
                     const syntheticTopicContent: Floor1TopicContent = {
                       topicId: 600 + landingNumber,
-                      monster: {
-                        name: activeQuest.title,
-                        sprite: 'mirror',
-                      },
+                      relic: activeQuest.relic,
+                      evidenceHint: activeQuest.evidenceHint,
                       spell: {
-                        id: 's1',
+                        id: 's3', // Tower gold (#f5b935) theme
                         name: activeQuest.relic,
-                        formula: '',
-                        whenToUse: activeQuest.summary,
-                        trap: '',
+                        formulas: [],
                       },
                       scroll: {
-                        hook: activeQuest.summary,
-                        intuition: [],
-                        workedExample: {
-                          prompt: '',
-                          steps: [],
-                          takeaway: '',
-                        },
-                        spellCard: {
-                          formula: '',
-                          whenToUse: '',
-                          trap: '',
-                        },
-                        references: activeQuest.references,
+                        paragraphs: [activeQuest.summary],
+                        workedExample: '',
+                        commonMistake: '',
                       },
-                      calculation: [],
+                      references: activeQuest.references,
                       quiz: [],
                     };
+
+                    const showChecklistTab = !hasQuestChunks || activeQuestTab === 'langkah';
 
                     return (
                       <>
@@ -670,16 +675,16 @@ export const TowerPage: React.FC = () => {
                             </div>
                             <div>
                               <div className="flex flex-wrap items-center gap-2 mb-1">
-                                <span className="font-pixel text-[9px] text-[#f5b935]">
+                                <span className="font-pixel text-[10px] text-[#f5b935]">
                                   LANTAI MENARA {landingNumber} ({activeQuest.id.toUpperCase()})
                                 </span>
                                 <span
-                                  className={`font-pixel text-[8px] px-2 py-0.5 border ${
+                                  className={`font-pixel text-[10px] px-2 py-0.5 border ${
                                     status === 'Selesai'
                                       ? 'bg-[#132924] text-[#38d864] border-[#38d864]'
                                       : status === 'Berjalan'
                                       ? 'bg-[#0d1b2a] text-[#3ac5eb] border-[#3ac5eb]'
-                                      : 'bg-[#0d0a1a] text-[#b3aad1] border-[#5c4e99]'
+                                      : 'bg-[#0d0a1a] text-[#c0b8dd] border-[#5c4e99]'
                                   }`}
                                 >
                                   Status: {status} ({progress.ticked}/{progress.total})
@@ -702,310 +707,338 @@ export const TowerPage: React.FC = () => {
                           </p>
                         </div>
 
-                        {/* Quest Panel Tabs ("Panduan" shown first when quest has lesson chunks) */}
-                        {hasQuestChunks && (
-                          <div className="space-y-4">
-                            <div
-                              role="tablist"
-                              aria-label={`Tab Quest ${activeQuest.title}`}
-                              className="flex flex-wrap items-center gap-2 border-b-2 border-[#f5b935] pb-2.5"
-                            >
-                              <button
-                                type="button"
-                                role="tab"
-                                data-testid="tower-quest-tab-panduan"
-                                aria-selected={activeQuestTab === 'panduan'}
-                                onClick={() => {
-                                  playClick();
-                                  setActiveQuestTab('panduan');
-                                }}
-                                className={`pixel-btn px-4 py-2 font-pixel text-[10px] ${
-                                  activeQuestTab === 'panduan'
-                                    ? 'bg-[#f5b935] text-[#0d0a1a] border-[#f4f1ea] font-bold'
-                                    : 'bg-[#120d26] text-[#b3aad1] border-[#5c4e99] hover:text-[#f4f1ea]'
-                                }`}
-                              >
-                                📖 Panduan ({questChunks.length} Potongan)
-                              </button>
+                        {/* Loading indicator while Floor 6 JSON chunks finish lazy-loading */}
+                        {floor6State.loading && !hasQuestChunks && (
+                          <div
+                            role="status"
+                            className="bg-[#120d26] border-2 border-[#f5b935] p-4 font-vt text-lg text-[#f5b935]"
+                          >
+                            ⏳ Memuat panduan interaktif &amp; daftar langkah Menara Master...
+                          </div>
+                        )}
 
-                              <button
-                                type="button"
-                                role="tab"
-                                data-testid="tower-quest-tab-langkah"
-                                aria-selected={activeQuestTab === 'langkah'}
-                                onClick={() => {
-                                  playClick();
-                                  setActiveQuestTab('langkah');
-                                }}
-                                className={`pixel-btn px-4 py-2 font-pixel text-[10px] ${
-                                  activeQuestTab === 'langkah'
-                                    ? 'bg-[#f5b935] text-[#0d0a1a] border-[#f4f1ea] font-bold'
-                                    : 'bg-[#120d26] text-[#b3aad1] border-[#5c4e99] hover:text-[#f4f1ea]'
-                                }`}
-                              >
-                                ☑ Daftar Langkah &amp; Bukti ({progress.ticked}/{progress.total})
-                              </button>
+                        {/* Quest Panel Tabs ("Panduan" vs "Daftar Langkah" strictly separated) */}
+                        {hasQuestChunks && (
+                          <div
+                            role="tablist"
+                            aria-label={`Tab Quest ${activeQuest.title}`}
+                            className="flex flex-wrap items-center gap-2 border-b-2 border-[#f5b935] pb-2.5"
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              id={`tower-tab-panduan-${activeQuest.id}`}
+                              aria-controls={`tower-panel-panduan-${activeQuest.id}`}
+                              data-testid="tower-quest-tab-panduan"
+                              aria-selected={activeQuestTab === 'panduan'}
+                              onClick={() => {
+                                playClick();
+                                setActiveQuestTab('panduan');
+                              }}
+                              className={`pixel-btn px-4 py-2 font-pixel text-[10px] ${
+                                activeQuestTab === 'panduan'
+                                  ? 'bg-[#f5b935] text-[#0d0a1a] border-[#f4f1ea] font-bold'
+                                  : 'bg-[#120d26] text-[#c0b8dd] border-[#5c4e99] hover:text-[#f4f1ea]'
+                              }`}
+                            >
+                              📖 Panduan ({questChunks.length} Potongan)
+                            </button>
+
+                            <button
+                              type="button"
+                              role="tab"
+                              id={`tower-tab-langkah-${activeQuest.id}`}
+                              aria-controls="tower-quest-checklist-section"
+                              data-testid="tower-quest-tab-langkah"
+                              aria-selected={activeQuestTab === 'langkah'}
+                              onClick={() => {
+                                playClick();
+                                setActiveQuestTab('langkah');
+                              }}
+                              className={`pixel-btn px-4 py-2 font-pixel text-[10px] ${
+                                activeQuestTab === 'langkah'
+                                  ? 'bg-[#f5b935] text-[#0d0a1a] border-[#f4f1ea] font-bold'
+                                  : 'bg-[#120d26] text-[#c0b8dd] border-[#5c4e99] hover:text-[#f4f1ea]'
+                              }`}
+                            >
+                              ☑ Daftar Langkah &amp; Bukti ({progress.ticked}/{progress.total})
+                            </button>
+                          </div>
+                        )}
+
+                        {/* TAB 1: PANDUAN (shows ONLY LessonChunkPlayer cleanly) */}
+                        {hasQuestChunks && activeQuestTab === 'panduan' && (
+                          <div
+                            role="tabpanel"
+                            id={`tower-panel-panduan-${activeQuest.id}`}
+                            aria-labelledby={`tower-tab-panduan-${activeQuest.id}`}
+                            data-testid={`tower-panduan-panel-${activeQuest.id}`}
+                          >
+                            <LessonChunkPlayer
+                              key={`tower-lesson-${activeQuest.id}`}
+                              topicContent={syntheticTopicContent}
+                              topicTitle={activeQuest.title}
+                              chunks={questChunks}
+                              reduceMotion={reduceMotion}
+                              mode="tower-quest"
+                              questId={activeQuest.id}
+                              onSwitchToQuestChecklist={() => setActiveQuestTab('langkah')}
+                              onClose={() => setActiveQuestTab('langkah')}
+                            />
+                          </div>
+                        )}
+
+                        {/* TAB 2: DAFTAR LANGKAH (Summary, Specialization, Steps, References, Evidence, Complete) */}
+                        {showChecklistTab && (
+                          <div
+                            role={hasQuestChunks ? 'tabpanel' : undefined}
+                            id="tower-quest-checklist-section"
+                            aria-labelledby={
+                              hasQuestChunks ? `tower-tab-langkah-${activeQuest.id}` : undefined
+                            }
+                            data-testid={`tower-langkah-panel-${activeQuest.id}`}
+                            className="space-y-5"
+                          >
+                            {/* Quest Summary */}
+                            <div className="bg-[#120d26] border-2 border-[#5c4e99] p-3.5">
+                              <div className="font-pixel text-[10px] text-[#f5b935] mb-1">
+                                RINGKASAN QUEST:
+                              </div>
+                              <p className="font-vt text-xl text-[#f4f1ea] leading-relaxed">
+                                {activeQuest.summary}
+                              </p>
                             </div>
 
-                            {activeQuestTab === 'panduan' && (
-                              <div data-testid={`tower-panduan-panel-${activeQuest.id}`}>
-                                <LessonChunkPlayer
-                                  key={`tower-lesson-${activeQuest.id}`}
-                                  topicContent={syntheticTopicContent}
-                                  topicTitle={activeQuest.title}
-                                  chunks={questChunks}
-                                  reduceMotion={reduceMotion}
-                                  mode="tower-quest"
-                                  questId={activeQuest.id}
-                                  onSwitchToQuestChecklist={() => setActiveQuestTab('langkah')}
-                                  onClose={() => setActiveQuestTab('langkah')}
-                                />
+                            {/* Specialization Picker (ONLY in Quest m6) */}
+                            {activeQuest.id === 'm6' && (
+                              <div className="bg-[#0d0a1a] border-2 border-[#f5b935] p-4 space-y-3">
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                  <label
+                                    htmlFor="tower-specialization-select"
+                                    className="font-pixel text-[10px] text-[#f5b935]"
+                                  >
+                                    PILIH SPESIALISASI UTAMA:
+                                  </label>
+                                  {specialization && (
+                                    <span className="font-pixel text-[10px] px-2 py-0.5 bg-[#132924] text-[#38d864] border border-[#38d864]">
+                                      Tersimpan: {specialization}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <p className="font-vt text-lg text-[#3ac5eb]">
+                                  {floor6Content.specializationNote}
+                                </p>
+
+                                <select
+                                  id="tower-specialization-select"
+                                  value={specialization || ''}
+                                  onChange={(e) => {
+                                    playClick();
+                                    setSpecialization(e.target.value || null);
+                                  }}
+                                  className="w-full bg-[#16112b] border-2 border-[#f5b935] px-3 py-2.5 font-vt text-xl text-[#f4f1ea] focus:outline-none"
+                                >
+                                  <option value="">-- Pilih satu spesialisasi --</option>
+                                  {floor6Content.specializations.map((spec) => (
+                                    <option key={spec} value={spec}>
+                                      {spec}
+                                    </option>
+                                  ))}
+                                </select>
                               </div>
                             )}
-                          </div>
-                        )}
 
-                        {/* Quest Summary */}
-                        <div
-                          id="tower-quest-checklist-section"
-                          className="bg-[#120d26] border-2 border-[#5c4e99] p-3.5"
-                        >
-                          <div className="font-pixel text-[9px] text-[#f5b935] mb-1">
-                            RINGKASAN QUEST:
-                          </div>
-                          <p className="font-vt text-xl text-[#f4f1ea] leading-relaxed">
-                            {activeQuest.summary}
-                          </p>
-                        </div>
+                            {/* Checklist of Suggested Steps */}
+                            <div className="space-y-2.5">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                                <h3 className="font-pixel text-[10px] text-[#f5b935]">
+                                  DAFTAR LANGKAH ({progress.ticked}/{progress.total})
+                                </h3>
+                                {floor6Content.stepsAreSuggestions && (
+                                  <span className="font-vt text-base text-[#c0b8dd]">
+                                    Catatan: Langkah-langkah ini adalah saran praktis dari peta belajar.
+                                  </span>
+                                )}
+                              </div>
 
-                        {/* Specialization Picker (ONLY in Quest m6) */}
-                        {activeQuest.id === 'm6' && (
-                          <div className="bg-[#0d0a1a] border-2 border-[#f5b935] p-4 space-y-3">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              <label
-                                htmlFor="tower-specialization-select"
-                                className="font-pixel text-[10px] text-[#f5b935]"
-                              >
-                                PILIH SPESIALISASI UTAMA:
-                              </label>
-                              {specialization && (
-                                <span className="font-pixel text-[8px] px-2 py-0.5 bg-[#132924] text-[#38d864] border border-[#38d864]">
-                                  Tersimpan: {specialization}
-                                </span>
-                              )}
+                              <div className="space-y-2">
+                                {activeQuest.steps.map((step, sIdx) => {
+                                  const checked = Boolean(questStepMap[step.id]);
+                                  const stepAllowed = canTickTowerStep(
+                                    activeQuest.id,
+                                    step.id,
+                                    specialization
+                                  );
+                                  const disabled = isCompleted || (!checked && !stepAllowed);
+
+                                  return (
+                                    <label
+                                      key={step.id}
+                                      className={`flex items-start gap-3 p-3 border-2 transition-colors ${
+                                        checked
+                                          ? 'bg-[#132924] border-[#38d864]'
+                                          : disabled
+                                          ? 'bg-[#0d0a1a] border-[#3a306e] opacity-70 cursor-not-allowed'
+                                          : 'bg-[#0d0a1a] border-[#5c4e99] hover:border-[#f5b935] cursor-pointer'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        disabled={disabled}
+                                        onChange={() => {
+                                          if (disabled) return;
+                                          playClick();
+                                          toggleTowerStep(activeQuest.id, step.id);
+                                        }}
+                                        className="mt-1 w-5 h-5 accent-[#38d864] shrink-0"
+                                      />
+                                      <div className="flex-1 min-w-0">
+                                        <div className="font-vt text-xl text-[#f4f1ea] leading-snug">
+                                          <span className="font-pixel text-[10px] text-[#f5b935] mr-2">
+                                            {sIdx + 1}.
+                                          </span>
+                                          {step.text}
+                                        </div>
+                                        {activeQuest.id === 'm6' &&
+                                          step.id === 'm6s3' &&
+                                          !stepAllowed && (
+                                            <div className="font-vt text-base text-[#f5b935] mt-1">
+                                              ⚠ Pilih satu spesialisasi pada dropdown di atas terlebih dahulu untuk mencentang langkah ini.
+                                            </div>
+                                          )}
+                                      </div>
+                                    </label>
+                                  );
+                                })}
+                              </div>
                             </div>
 
-                            <p className="font-vt text-lg text-[#3ac5eb]">
-                              {FLOOR6_CONTENT.specializationNote}
-                            </p>
+                            {/* References */}
+                            <div className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3.5 space-y-2">
+                              <div className="font-pixel text-[10px] text-[#3ac5eb]">
+                                REFERENSI &amp; RUJUKAN:
+                              </div>
+                              <ul className="space-y-1.5 font-vt text-lg">
+                                {activeQuest.references.map((ref, rIdx) => (
+                                  <li key={rIdx} className="flex items-start gap-2 text-[#f4f1ea]">
+                                    <span className="text-[#f5b935]">•</span>
+                                    {ref.url ? (
+                                      <a
+                                        href={ref.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[#3ac5eb] underline hover:text-[#f5b935] break-words"
+                                      >
+                                        {ref.label} ↗
+                                      </a>
+                                    ) : (
+                                      <span className="text-[#c0b8dd] break-words">{ref.label}</span>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
 
-                            <select
-                              id="tower-specialization-select"
-                              value={specialization || ''}
-                              onChange={(e) => {
-                                playClick();
-                                setSpecialization(e.target.value || null);
-                              }}
-                              className="w-full bg-[#16112b] border-2 border-[#f5b935] px-3 py-2.5 font-vt text-xl text-[#f4f1ea] focus:outline-none"
-                            >
-                              <option value="">-- Pilih satu spesialisasi --</option>
-                              {FLOOR6_CONTENT.specializations.map((spec) => (
-                                <option key={spec} value={spec}>
-                                  {spec}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-
-                        {/* Checklist of Suggested Steps */}
-                        <div className="space-y-2.5">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                            <h3 className="font-pixel text-[10px] text-[#f5b935]">
-                              DAFTAR LANGKAH ({progress.ticked}/{progress.total})
-                            </h3>
-                            {FLOOR6_CONTENT.stepsAreSuggestions && (
-                              <span className="font-vt text-base text-[#b3aad1]">
-                                Catatan: Langkah-langkah ini adalah saran praktis dari peta belajar.
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="space-y-2">
-                            {activeQuest.steps.map((step, sIdx) => {
-                              const checked = Boolean(questStepMap[step.id]);
-                              const stepAllowed = canTickTowerStep(
-                                activeQuest.id,
-                                step.id,
-                                specialization
-                              );
-                              const disabled = isCompleted || (!checked && !stepAllowed);
-
-                              return (
+                            {/* Optional "Catatan bukti" Single-Line Input (max 300 chars, plain text) */}
+                            <div className="bg-[#120d26] border-2 border-[#f5b935] p-3.5 space-y-2">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                                 <label
-                                  key={step.id}
-                                  className={`flex items-start gap-3 p-3 border-2 transition-colors ${
-                                    checked
-                                      ? 'bg-[#132924] border-[#38d864]'
-                                      : disabled
-                                      ? 'bg-[#0d0a1a] border-[#3a306e] opacity-65 cursor-not-allowed'
-                                      : 'bg-[#0d0a1a] border-[#5c4e99] hover:border-[#f5b935] cursor-pointer'
-                                  }`}
+                                  htmlFor={`evidence-note-${activeQuest.id}`}
+                                  className="font-pixel text-[10px] text-[#f5b935]"
                                 >
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    disabled={disabled}
-                                    onChange={() => {
-                                      if (disabled) return;
-                                      playClick();
-                                      toggleTowerStep(activeQuest.id, step.id);
-                                    }}
-                                    className="mt-1 w-5 h-5 accent-[#38d864] shrink-0"
-                                  />
-                                  <div className="flex-1 min-w-0">
-                                    <div className="font-vt text-xl text-[#f4f1ea] leading-snug">
-                                      <span className="font-pixel text-[9px] text-[#f5b935] mr-2">
-                                        {sIdx + 1}.
-                                      </span>
-                                      {step.text}
-                                    </div>
-                                    {activeQuest.id === 'm6' &&
-                                      step.id === 'm6s3' &&
-                                      !stepAllowed && (
-                                        <div className="font-vt text-base text-[#f5b935] mt-1">
-                                          ⚠ Pilih satu spesialisasi pada dropdown di atas terlebih dahulu untuk mencentang langkah ini.
-                                        </div>
-                                      )}
-                                  </div>
+                                  CATATAN BUKTI (OPSIONAL):
                                 </label>
-                              );
-                            })}
-                          </div>
-                        </div>
+                                <span className="font-vt text-base text-[#c0b8dd] tabular-nums">
+                                  {noteValue.length}/300 karakter
+                                </span>
+                              </div>
+                              <p className="font-vt text-base text-[#c0b8dd]">
+                                Saran bukti: {activeQuest.evidenceHint}
+                              </p>
+                              <input
+                                id={`evidence-note-${activeQuest.id}`}
+                                type="text"
+                                maxLength={300}
+                                value={noteValue}
+                                onChange={(e) => setEvidenceNote(activeQuest.id, e.target.value)}
+                                placeholder={activeQuest.evidenceHint}
+                                className="w-full bg-[#0d0a1a] border-2 border-[#5c4e99] focus:border-[#f5b935] px-3 py-2 font-vt text-xl text-[#f4f1ea] focus:outline-none"
+                              />
+                              <div className="font-vt text-base text-[#c0b8dd]">
+                                Catatan ini hanya tersimpan di browser ini.
+                              </div>
+                            </div>
 
-                        {/* References */}
-                        <div className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3.5 space-y-2">
-                          <div className="font-pixel text-[9px] text-[#3ac5eb]">
-                            REFERENSI &amp; RUJUKAN:
-                          </div>
-                          <ul className="space-y-1.5 font-vt text-lg">
-                            {activeQuest.references.map((ref, rIdx) => (
-                              <li key={rIdx} className="flex items-start gap-2 text-[#f4f1ea]">
-                                <span className="text-[#f5b935]">•</span>
-                                {ref.url ? (
-                                  <a
-                                    href={ref.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-[#3ac5eb] underline hover:text-[#f5b935] break-words"
-                                  >
-                                    {ref.label} ↗
-                                  </a>
-                                ) : (
-                                  <span className="text-[#b3aad1] break-words">{ref.label}</span>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-
-                        {/* Optional "Catatan bukti" Single-Line Input (max 300 chars, plain text) */}
-                        <div className="bg-[#120d26] border-2 border-[#f5b935] p-3.5 space-y-2">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                            <label
-                              htmlFor={`evidence-note-${activeQuest.id}`}
-                              className="font-pixel text-[9px] text-[#f5b935]"
-                            >
-                              CATATAN BUKTI (OPSIONAL):
-                            </label>
-                            <span className="font-vt text-base text-[#b3aad1] tabular-nums">
-                              {noteValue.length}/300 karakter
-                            </span>
-                          </div>
-                          <p className="font-vt text-base text-[#b3aad1]">
-                            Saran bukti: {activeQuest.evidenceHint}
-                          </p>
-                          <input
-                            id={`evidence-note-${activeQuest.id}`}
-                            type="text"
-                            maxLength={300}
-                            value={noteValue}
-                            onChange={(e) => setEvidenceNote(activeQuest.id, e.target.value)}
-                            placeholder={activeQuest.evidenceHint}
-                            className="w-full bg-[#0d0a1a] border-2 border-[#5c4e99] focus:border-[#f5b935] px-3 py-2 font-vt text-xl text-[#f4f1ea] focus:outline-none"
-                          />
-                          <div className="font-vt text-base text-[#b3aad1]">
-                            Catatan ini hanya tersimpan di browser ini.
-                          </div>
-                        </div>
-
-                        {/* "Tandai selesai" Action Footer */}
-                        <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                          {isCompleted ? (
-                            <div className="w-full space-y-3">
-                              {relicBanner && relicBanner.questId === activeQuest.id && (
-                                <motion.div
-                                  initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
-                                  animate={{ opacity: 1, scale: 1 }}
-                                  className="pixel-box-gold p-4 border-2 border-[#f5b935] bg-[#16101f] flex flex-col sm:flex-row items-center justify-between gap-3"
-                                >
-                                  <div className="flex items-center gap-3">
-                                    <div className="w-12 h-12 bg-[#0d0a1a] border-2 border-[#f5b935] flex items-center justify-center shrink-0">
-                                      <RelicSprite iconType={`tower-${activeQuest.id}`} size={36} />
-                                    </div>
-                                    <div>
-                                      <div className="inline-block px-2 py-0.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[9px] mb-1">
-                                        ★ RELIK DITEMUKAN! ★
+                            {/* "Tandai selesai" Action Footer */}
+                            <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                              {isCompleted ? (
+                                <div className="w-full space-y-3">
+                                  {relicBanner && relicBanner.questId === activeQuest.id && (
+                                    <m.div
+                                      initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
+                                      animate={{ opacity: 1, scale: 1 }}
+                                      className="pixel-box-gold p-4 border-2 border-[#f5b935] bg-[#16101f] flex flex-col sm:flex-row items-center justify-between gap-3"
+                                    >
+                                      <div className="flex items-center gap-3">
+                                        <div className="w-12 h-12 bg-[#0d0a1a] border-2 border-[#f5b935] flex items-center justify-center shrink-0">
+                                          <RelicSprite iconType={`tower-${activeQuest.id}`} size={36} />
+                                        </div>
+                                        <div>
+                                          <div className="inline-block px-2 py-0.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[10px] mb-1">
+                                            ★ RELIK DITEMUKAN! ★
+                                          </div>
+                                          <div className="font-pixel text-xs text-[#f4f1ea]">
+                                            {relicBanner.relicName} (+{relicBanner.xpGained} XP)
+                                          </div>
+                                        </div>
                                       </div>
-                                      <div className="font-pixel text-xs text-[#f4f1ea]">
-                                        {relicBanner.relicName} (+{relicBanner.xpGained} XP)
-                                      </div>
+                                    </m.div>
+                                  )}
+                                  <div className="w-full bg-[#132924] border-2 border-[#38d864] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <div className="font-pixel text-[10px] text-[#38d864]">
+                                      ✓ QUEST MENARA SELESAI (+{activeQuest.xp} XP · Relik{' '}
+                                      {activeQuest.relic} Diraih)
                                     </div>
+                                    {summitUnlocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectLanding('summit')}
+                                        className="pixel-btn px-3 py-1.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[10px]"
+                                      >
+                                        MENUJU CERMIN PUNCAK →
+                                      </button>
+                                    )}
                                   </div>
-                                </motion.div>
-                              )}
-                              <div className="w-full bg-[#132924] border-2 border-[#38d864] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                <div className="font-pixel text-[10px] text-[#38d864]">
-                                  ✓ QUEST MENARA SELESAI (+{activeQuest.xp} XP · Relik{' '}
-                                  {activeQuest.relic} Diraih)
                                 </div>
-                                {summitUnlocked && (
+                              ) : (
+                                <>
+                                  <div className="font-vt text-lg text-[#c0b8dd]">
+                                    {readyToComplete
+                                      ? 'Semua langkah telah dicentang! Kamu siap menandai quest ini selesai.'
+                                      : `Centang seluruh langkah (${progress.ticked}/${progress.total}) untuk mengaktifkan tombol selesai.`}
+                                  </div>
                                   <button
                                     type="button"
-                                    onClick={() => handleSelectLanding('summit')}
-                                    className="pixel-btn px-3 py-1.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[9px]"
+                                    disabled={!readyToComplete}
+                                    onClick={() => handleCompleteQuest(activeQuest.id)}
+                                    className="pixel-btn px-5 py-3 bg-[#38d864] text-[#0d0a1a] font-pixel text-xs shrink-0"
                                   >
-                                    MENUJU CERMIN PUNCAK →
+                                    Tandai selesai (+{activeQuest.xp} XP)
                                   </button>
-                                )}
-                              </div>
+                                </>
+                              )}
                             </div>
-                          ) : (
-                            <>
-                              <div className="font-vt text-lg text-[#b3aad1]">
-                                {readyToComplete
-                                  ? 'Semua langkah telah dicentang! Kamu siap menandai quest ini selesai.'
-                                  : `Centang seluruh langkah (${progress.ticked}/${progress.total}) untuk mengaktifkan tombol selesai.`}
-                              </div>
-                              <button
-                                type="button"
-                                disabled={!readyToComplete}
-                                onClick={() => handleCompleteQuest(activeQuest.id)}
-                                className="pixel-btn px-5 py-3 bg-[#38d864] text-[#0d0a1a] font-pixel text-xs shrink-0"
-                              >
-                                Tandai selesai (+{activeQuest.xp} XP)
-                              </button>
-                            </>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </>
                     );
                   })()}
-                </motion.section>
+                </m.section>
               ) : (
                 /* SUMMIT PANEL: Final Guardian "Cermin Puncak" & Certificate ("Piagam") */
-                <motion.section
+                <m.section
                   key="summit-cermin-puncak"
                   initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -20 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -1021,9 +1054,9 @@ export const TowerPage: React.FC = () => {
                       <h2 className="font-pixel text-sm text-[#f5b935]">
                         PUNCAK MENARA BELUM TERBUKA ({towerCompleted.length}/7 QUEST)
                       </h2>
-                      <p className="font-vt text-xl text-[#b3aad1] max-w-xl mx-auto">
+                      <p className="font-vt text-xl text-[#c0b8dd] max-w-xl mx-auto">
                         Selesaikan ketujuh Quest Menara Master (m1 sampai m7) untuk menghadap penjaga terakhir:{' '}
-                        <strong className="text-[#f4f1ea]">{FLOOR6_CONTENT.guardian.name}</strong>.
+                        <strong className="text-[#f4f1ea]">{floor6Content.guardian.name}</strong>.
                       </p>
                     </div>
                   ) : (
@@ -1035,14 +1068,14 @@ export const TowerPage: React.FC = () => {
                             <CerminPuncakSprite state={guardianSpriteState} size={84} />
                           </div>
                           <div>
-                            <div className="inline-block px-2 py-0.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[9px] mb-1">
+                            <div className="inline-block px-2 py-0.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[10px] mb-1">
                               PENJAGA PUNCAK MENARA
                             </div>
                             <h2 className="font-pixel text-sm sm:text-base text-[#f4f1ea]">
-                              {FLOOR6_CONTENT.guardian.name}
+                              {floor6Content.guardian.name}
                             </h2>
                             <p className="font-vt text-xl text-[#f5b935] mt-1 leading-snug">
-                              “{FLOOR6_CONTENT.guardian.intro}”
+                              “{floor6Content.guardian.intro}”
                             </p>
                           </div>
                         </div>
@@ -1065,12 +1098,12 @@ export const TowerPage: React.FC = () => {
                                       playClick();
                                       setActivePromptIndex(idx);
                                     }}
-                                    className={`font-pixel text-[9px] px-2 py-1 border ${
+                                    className={`font-pixel text-[10px] px-2 py-1 border ${
                                       idx === activePromptIndex
                                         ? 'bg-[#f5b935] text-[#0d0a1a] border-[#f4f1ea]'
                                         : answered
                                         ? 'bg-[#132924] text-[#38d864] border-[#38d864]'
-                                        : 'bg-[#0d0a1a] text-[#b3aad1] border-[#5c4e99]'
+                                        : 'bg-[#0d0a1a] text-[#c0b8dd] border-[#5c4e99]'
                                     }`}
                                   >
                                     {idx + 1}
@@ -1100,7 +1133,7 @@ export const TowerPage: React.FC = () => {
                               className="w-full bg-[#16112b] border-2 border-[#5c4e99] focus:border-[#f5b935] p-3 font-vt text-xl text-[#f4f1ea] focus:outline-none"
                             />
 
-                            <div className="flex items-center justify-between font-vt text-base text-[#b3aad1]">
+                            <div className="flex items-center justify-between font-vt text-base text-[#c0b8dd]">
                               <span>Tersimpan otomatis di perangkatmu (teks biasa).</span>
                               <span className="tabular-nums">
                                 {currentReflectionText.length}/500 karakter
@@ -1154,7 +1187,7 @@ export const TowerPage: React.FC = () => {
                       {(certificateIssuedAt || allReflectionsDone) && (
                         <div
                           id="tower-certificate-print-area"
-                          aria-label={FLOOR6_CONTENT.certificate.title}
+                          aria-label={floor6Content.certificate.title}
                           className="pixel-box-gold p-5 sm:p-8 border-4 border-[#f5b935] bg-[#16112b] space-y-6"
                         >
                           <div className="text-center border-b-2 border-[#f5b935] pb-5 space-y-2">
@@ -1162,9 +1195,9 @@ export const TowerPage: React.FC = () => {
                               ★ DUNGEON BELAJAR ML &amp; DL · MENARA MASTER ★
                             </div>
                             <h2 className="font-pixel text-base sm:text-xl text-[#f4f1ea]">
-                              {FLOOR6_CONTENT.certificate.title}
+                              {floor6Content.certificate.title}
                             </h2>
-                            <div className="font-vt text-lg text-[#b3aad1]">
+                            <div className="font-vt text-lg text-[#c0b8dd]">
                               Diterbitkan pada:{' '}
                               {formatIndonesianDate(
                                 certificateIssuedAt || new Date().toISOString()
@@ -1202,23 +1235,23 @@ export const TowerPage: React.FC = () => {
                           {/* Completion Statistics Grid */}
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                             <div className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 text-center">
-                              <div className="font-pixel text-[8px] text-[#b3aad1]">
-                                RUANG/QUEST DIKALAHKAN
+                              <div className="font-pixel text-[10px] text-[#c0b8dd]">
+                                RUANG INTI
                               </div>
                               <div className="font-pixel text-sm text-[#38d864] mt-1 tabular-nums">
-                                {completedRooms.length}/{ALL_TOPICS.length}
+                                {coreCompletedRoomsCount}/{ALL_TOPICS.length}
                               </div>
                             </div>
                             <div className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 text-center">
-                              <div className="font-pixel text-[8px] text-[#b3aad1]">
-                                BOSS DIKALAHKAN
+                              <div className="font-pixel text-[10px] text-[#c0b8dd]">
+                                BOSS INTI
                               </div>
-                              <div className="font-pixel text-sm text-[#e83b47] mt-1 tabular-nums">
-                                {defeatedBosses.length}/5
+                              <div className="font-pixel text-sm text-[#ff6b7a] mt-1 tabular-nums">
+                                {coreDefeatedBossCount}/{CORE_BOSS_IDS.length}
                               </div>
                             </div>
                             <div className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 text-center">
-                              <div className="font-pixel text-[8px] text-[#b3aad1]">
+                              <div className="font-pixel text-[10px] text-[#c0b8dd]">
                                 JUMLAH RELIK
                               </div>
                               <div className="font-pixel text-sm text-[#3ac5eb] mt-1 tabular-nums">
@@ -1226,11 +1259,11 @@ export const TowerPage: React.FC = () => {
                               </div>
                             </div>
                             <div className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 text-center">
-                              <div className="font-pixel text-[8px] text-[#b3aad1]">
-                                QUEST MENARA SELESAI
+                              <div className="font-pixel text-[10px] text-[#c0b8dd]">
+                                QUEST MENARA
                               </div>
                               <div className="font-pixel text-sm text-[#f5b935] mt-1 tabular-nums">
-                                {towerCompleted.length}/{FLOOR6_CONTENT.quests.length}
+                                {towerCompleted.length}/{floor6Content.quests.length}
                               </div>
                             </div>
                           </div>
@@ -1238,21 +1271,21 @@ export const TowerPage: React.FC = () => {
                           {/* Honest Note & Closing from floor6.content.json */}
                           <div className="bg-[#0d0a1a] border-2 border-[#f5b935] p-4 space-y-2 text-center">
                             <p className="font-vt text-xl text-[#f4f1ea] leading-relaxed">
-                              {FLOOR6_CONTENT.certificate.honestNote}
+                              {floor6Content.certificate.honestNote}
                             </p>
                             <p className="font-pixel text-xs text-[#f5b935] pt-1">
-                              {FLOOR6_CONTENT.certificate.closing}
+                              {floor6Content.certificate.closing}
                             </p>
                           </div>
 
                           {/* Plain-text Reflections Summary inside Certificate */}
                           <div className="bg-[#0d0a1a] border border-[#5c4e99] p-4 space-y-2.5">
-                            <div className="font-pixel text-[9px] text-[#f5b935]">
+                            <div className="font-pixel text-[10px] text-[#f5b935]">
                               PANTULAN CERMIN PUNCAK (5 REFLEKSI):
                             </div>
                             {prompts.map((p, idx) => (
                               <div key={p.id} className="border-b border-[#2b2352] pb-2 last:border-b-0">
-                                <div className="font-vt text-base text-[#b3aad1]">
+                                <div className="font-vt text-base text-[#c0b8dd]">
                                   {idx + 1}. {p.text}
                                 </div>
                                 <div className="font-vt text-lg text-[#f4f1ea] break-words mt-0.5">
@@ -1288,7 +1321,7 @@ export const TowerPage: React.FC = () => {
                       )}
                     </>
                   )}
-                </motion.section>
+                </m.section>
               )}
             </AnimatePresence>
           </div>

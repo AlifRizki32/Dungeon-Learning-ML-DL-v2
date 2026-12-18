@@ -10,7 +10,7 @@ export type SpriteCombatState = 'idle' | 'hit' | 'defeated';
 /**
  * Custom Inline SVG Title Crest Emblem for Dungeon Belajar ML & DL
  */
-export const TitleCrestLogo: React.FC<{ className?: string }> = ({ className = '' }) => (
+const TitleCrestLogoBase: React.FC<{ className?: string }> = ({ className = '' }) => (
   <svg
     viewBox="0 0 64 40"
     className={`pixelated ${className}`}
@@ -54,7 +54,7 @@ export const TitleCrestLogo: React.FC<{ className?: string }> = ({ className = '
 /**
  * Pixel Heart Sprite for 3-Heart Quiz Vitality Meter (Full vs Lost)
  */
-export const PixelHeartSprite: React.FC<{
+const PixelHeartSpriteBase: React.FC<{
   filled: boolean;
   size?: number;
   className?: string;
@@ -97,13 +97,14 @@ export const PixelHeartSprite: React.FC<{
 /**
  * 4 Selectable Pixel Character Avatars (16x16 grid)
  */
-export const AvatarSprite: React.FC<{ avatarId: string; size?: number; className?: string }> = ({
+const AvatarSpriteBase: React.FC<{ avatarId: string; size?: number; className?: string }> = ({
   avatarId,
   size = 48,
   className = '',
 }) => {
   switch (avatarId) {
     case 'knight':
+    case 'data-knight':
       return (
         <svg
           width={size}
@@ -130,6 +131,7 @@ export const AvatarSprite: React.FC<{ avatarId: string; size?: number; className
       );
 
     case 'ranger':
+    case 'sensor-archer':
       return (
         <svg
           width={size}
@@ -153,6 +155,7 @@ export const AvatarSprite: React.FC<{ avatarId: string; size?: number; className
       );
 
     case 'tinker':
+    case 'circuit-engineer':
       return (
         <svg
           width={size}
@@ -177,6 +180,7 @@ export const AvatarSprite: React.FC<{ avatarId: string; size?: number; className
       );
 
     case 'alchemist':
+    case 'tensor-mage':
     default:
       return (
         <svg
@@ -209,7 +213,7 @@ export const AvatarSprite: React.FC<{ avatarId: string; size?: number; className
  * Floor 1 ("Slime Angka" & "Raja Matematika") features bespoke multi-layer 20x20 pixel art
  * for each of the 3 combat states.
  */
-export const MonsterSprite: React.FC<{
+const MonsterSpriteBase: React.FC<{
   type: string;
   size?: number;
   state?: SpriteCombatState;
@@ -1280,6 +1284,217 @@ export const MonsterSprite: React.FC<{
       );
     }
 
+    case 'illusionist': {
+      // Optional DLC Floor 7 Monster Family: "Ilusionis GenAI" — 3 distinct pixel states (idle, hit, defeated)
+      if (effectiveState === 'hit') {
+        return (
+          <svg
+            width={size}
+            height={size}
+            viewBox="0 0 20 20"
+            shapeRendering="crispEdges"
+            className={`pixelated ${className}`}
+            aria-hidden="true"
+          >
+            {/* Glitching Mirage Sparks & Fractured Token Shards */}
+            <rect x="1" y="2" width="2" height="2" fill="#22d3ee" />
+            <rect x="17" y="2" width="2" height="2" fill="#f0abfc" />
+            <rect x="0" y="11" width="2" height="2" fill="#f5b935" />
+            <rect x="18" y="11" width="2" height="2" fill="#e83b47" />
+            {/* Flashing Shattered Prism Hood */}
+            <rect x="6" y="2" width="8" height="3" fill="#f4f1ea" />
+            <rect x="4" y="5" width="12" height="6" fill="#22d3ee" />
+            <rect x="5" y="6" width="10" height="4" fill="#0d0a1a" />
+            {/* Glitch X-Eyes */}
+            <rect x="6" y="7" width="2" height="2" fill="#e83b47" />
+            <rect x="12" y="7" width="2" height="2" fill="#e83b47" />
+            <rect x="9" y="8" width="2" height="1" fill="#f0abfc" />
+            {/* Fractured Holographic Cloak */}
+            <rect x="3" y="11" width="14" height="6" fill="#f4f1ea" />
+            <rect x="5" y="12" width="10" height="4" fill="#7e22ce" />
+            <rect x="8" y="12" width="4" height="4" fill="#22d3ee" />
+            <rect x="4" y="17" width="3" height="2" fill="#22d3ee" />
+            <rect x="13" y="17" width="3" height="2" fill="#f0abfc" />
+          </svg>
+        );
+      }
+
+      if (effectiveState === 'defeated') {
+        return (
+          <svg
+            width={size}
+            height={size}
+            viewBox="0 0 20 20"
+            shapeRendering="crispEdges"
+            className={`pixelated ${className}`}
+            aria-hidden="true"
+          >
+            {/* Dissolving Mirage & Token Motes */}
+            <rect x="4" y="6" width="2" height="1" fill="#22d3ee" />
+            <rect x="10" y="4" width="2" height="1" fill="#f0abfc" />
+            <rect x="15" y="7" width="1" height="2" fill="#38d864" />
+            {/* Fallen Translucent Cloak & Clear Glass Mask */}
+            <rect x="3" y="14" width="14" height="4" fill="#1e293b" />
+            <rect x="5" y="12" width="10" height="4" fill="#4c1d95" />
+            <rect x="7" y="13" width="6" height="3" fill="#0891b2" />
+            <rect x="8" y="14" width="4" height="1" fill="#f4f1ea" />
+            {/* Dimmed Mask Eyes */}
+            <rect x="7" y="14" width="1" height="1" fill="#0d0a1a" />
+            <rect x="12" y="14" width="1" height="1" fill="#0d0a1a" />
+          </svg>
+        );
+      }
+
+      // Default 'idle' state for DLC Floor 7 "Ilusionis GenAI"
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 20 20"
+          shapeRendering="crispEdges"
+          className={`pixelated ${className}`}
+          aria-hidden="true"
+        >
+          {/* Floating Token Runes */}
+          <rect x="1" y="4" width="2" height="2" fill="#22d3ee" />
+          <rect x="17" y="3" width="2" height="2" fill="#f0abfc" />
+          <rect x="17" y="7" width="1" height="2" fill="#f5b935" />
+          {/* Crystalline Hood & Halo Crest */}
+          <rect x="8" y="1" width="4" height="2" fill="#22d3ee" />
+          <rect x="6" y="3" width="8" height="2" fill="#7e22ce" />
+          <rect x="4" y="5" width="12" height="5" fill="#4c1d95" />
+          {/* Illusionist Mirror Mask */}
+          <rect x="5" y="6" width="10" height="4" fill="#0d0a1a" />
+          <rect x="6" y="7" width="3" height="2" fill="#22d3ee" />
+          <rect x="11" y="7" width="3" height="2" fill="#f0abfc" />
+          <rect x="7" y="7" width="1" height="1" fill="#f4f1ea" />
+          <rect x="12" y="7" width="1" height="1" fill="#f4f1ea" />
+          {/* Floating Astral Robe & Prism Core */}
+          <rect x="4" y="10" width="12" height="6" fill="#581c87" />
+          <rect x="6" y="10" width="8" height="5" fill="#7e22ce" />
+          <rect x="8" y="11" width="4" height="3" fill="#22d3ee" />
+          <rect x="9" y="12" width="2" height="1" fill="#f4f1ea" />
+          {/* Hovering Ethereal Hem Tails */}
+          <rect x="4" y="16" width="2" height="2" fill="#22d3ee" />
+          <rect x="9" y="16" width="2" height="3" fill="#f0abfc" />
+          <rect x="14" y="16" width="2" height="2" fill="#22d3ee" />
+        </svg>
+      );
+    }
+
+    case 'boss-illusionist':
+    case 'boss-7': {
+      // DLC Floor 7 Boss: "Ilusionis Halusinasi Agung" — 3 distinct pixel states (idle, hit, defeated)
+      if (effectiveState === 'hit') {
+        return (
+          <svg
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            shapeRendering="crispEdges"
+            className={`pixelated ${className}`}
+            aria-hidden="true"
+          >
+            {/* Shattering Mirage Shards & Truth Beam Flash */}
+            <rect x="1" y="1" width="3" height="2" fill="#22d3ee" />
+            <rect x="20" y="1" width="3" height="2" fill="#f0abfc" />
+            <rect x="0" y="12" width="2" height="3" fill="#f5b935" />
+            <rect x="22" y="12" width="2" height="3" fill="#38d864" />
+            {/* Cracked Prismatic Crown */}
+            <rect x="7" y="1" width="10" height="3" fill="#f4f1ea" />
+            {/* Flashing Sovereign Illusion Cloak */}
+            <rect x="4" y="4" width="16" height="16" fill="#f4f1ea" />
+            <rect x="5" y="5" width="14" height="14" fill="#4c1d95" />
+            {/* Fractured Hallucination Mask */}
+            <rect x="7" y="6" width="10" height="5" fill="#0d0a1a" />
+            <rect x="8" y="7" width="3" height="3" fill="#e83b47" />
+            <rect x="13" y="7" width="3" height="3" fill="#e83b47" />
+            <rect x="11" y="6" width="2" height="5" fill="#22d3ee" />
+            {/* Splitting Context Core */}
+            <rect x="8" y="12" width="8" height="6" fill="#22d3ee" />
+            <rect x="10" y="13" width="4" height="4" fill="#f4f1ea" />
+            <rect x="11" y="12" width="2" height="6" fill="#0d0a1a" />
+          </svg>
+        );
+      }
+
+      if (effectiveState === 'defeated') {
+        return (
+          <svg
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            shapeRendering="crispEdges"
+            className={`pixelated ${className}`}
+            aria-hidden="true"
+          >
+            {/* Vanishing Hallucination Motes */}
+            <rect x="3" y="4" width="2" height="2" fill="#f0abfc" />
+            <rect x="19" y="4" width="2" height="2" fill="#22d3ee" />
+            <rect x="5" y="8" width="2" height="1" fill="#38d864" />
+            <rect x="17" y="8" width="2" height="1" fill="#f5b935" />
+            {/* Radiant "Prisma Kebenaran GenAI" Relic hovering clear above the fallen cloak */}
+            <rect x="11" y="5" width="2" height="2" fill="#f4f1ea" />
+            <rect x="9" y="7" width="6" height="2" fill="#22d3ee" />
+            <rect x="8" y="9" width="8" height="4" fill="#38d864" />
+            <rect x="10" y="9" width="4" height="4" fill="#22d3ee" />
+            <rect x="11" y="10" width="2" height="2" fill="#f4f1ea" />
+            <rect x="10" y="13" width="4" height="2" fill="#f5b935" />
+            {/* Collapsed Astral Mantle */}
+            <rect x="3" y="17" width="18" height="5" fill="#3b0764" />
+            <rect x="5" y="16" width="14" height="4" fill="#581c87" />
+            <rect x="8" y="18" width="8" height="2" fill="#0d0a1a" />
+          </svg>
+        );
+      }
+
+      // Default 'idle' state for DLC Floor 7 Boss: "Ilusionis Halusinasi Agung"
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          shapeRendering="crispEdges"
+          className={`pixelated ${className}`}
+          aria-hidden="true"
+        >
+          {/* Floating Left & Right Mirage Mirror-Masks */}
+          <rect x="1" y="5" width="3" height="5" fill="#22d3ee" />
+          <rect x="2" y="6" width="1" height="2" fill="#0d0a1a" />
+          <rect x="2" y="7" width="1" height="1" fill="#f0abfc" />
+          <rect x="20" y="5" width="3" height="5" fill="#f0abfc" />
+          <rect x="21" y="6" width="1" height="2" fill="#0d0a1a" />
+          <rect x="21" y="7" width="1" height="1" fill="#22d3ee" />
+          {/* Prismatic Sovereign Crown */}
+          <rect x="11" y="0" width="2" height="3" fill="#22d3ee" />
+          <rect x="7" y="1" width="2" height="3" fill="#f0abfc" />
+          <rect x="15" y="1" width="2" height="3" fill="#f0abfc" />
+          <rect x="6" y="3" width="12" height="2" fill="#f5b935" />
+          {/* Grand Astral Mantle & Crystalline Collar */}
+          <rect x="4" y="5" width="16" height="14" fill="#4c1d95" />
+          <rect x="5" y="5" width="14" height="13" fill="#6b21a8" />
+          <rect x="3" y="10" width="2" height="8" fill="#22d3ee" />
+          <rect x="19" y="10" width="2" height="8" fill="#f0abfc" />
+          {/* Sovereign Illusion Visor & Third Eye of Mirage */}
+          <rect x="6" y="6" width="12" height="5" fill="#0d0a1a" />
+          <rect x="7" y="8" width="3" height="2" fill="#22d3ee" />
+          <rect x="14" y="8" width="3" height="2" fill="#f0abfc" />
+          <rect x="8" y="8" width="1" height="1" fill="#f4f1ea" />
+          <rect x="15" y="8" width="1" height="1" fill="#f4f1ea" />
+          <rect x="11" y="6" width="2" height="2" fill="#f5b935" />
+          {/* Fractured Prism Reactor on Chest */}
+          <rect x="8" y="12" width="8" height="6" fill="#0d0a1a" />
+          <rect x="9" y="13" width="6" height="4" fill="#22d3ee" />
+          <rect x="10" y="13" width="4" height="4" fill="#a855f7" />
+          <rect x="11" y="14" width="2" height="2" fill="#f4f1ea" />
+          {/* Hovering Spectral Tail Shards */}
+          <rect x="5" y="19" width="3" height="3" fill="#22d3ee" />
+          <rect x="10" y="19" width="4" height="4" fill="#f0abfc" />
+          <rect x="16" y="19" width="3" height="3" fill="#22d3ee" />
+        </svg>
+      );
+    }
+
     case 'guardian':
     default:
       return (
@@ -1305,7 +1520,7 @@ export const MonsterSprite: React.FC<{
 /**
  * Pixel Relic Icons (13 total: 5 Boss Relics + 8 Guild Quest Relics)
  */
-export const RelicSprite: React.FC<{ iconType: string; size?: number; className?: string }> = ({
+const RelicSpriteBase: React.FC<{ iconType: string; size?: number; className?: string }> = ({
   iconType,
   size = 40,
   className = '',
@@ -1449,6 +1664,36 @@ export const RelicSprite: React.FC<{ iconType: string; size?: number; className?
         <rect x="7" y="6" width="2" height="3" fill="#e83b47" />
         <rect x="8" y="8" width="2" height="1" fill="#f5b935" />
         <rect x="7" y="8" width="1" height="1" fill="#f4f1ea" />
+      </svg>
+    );
+  }
+
+  if (iconType === 'prism-genai') {
+    // Detailed pixel-art "Prisma Kebenaran GenAI" (Optional DLC Floor 7 Boss Relic)
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        shapeRendering="crispEdges"
+        className={`pixelated ${className}`}
+        aria-hidden="true"
+      >
+        <rect x="1" y="1" width="14" height="14" fill="#0b1626" />
+        <rect x="2" y="2" width="12" height="12" fill="#4c1d95" />
+        <rect x="3" y="3" width="10" height="10" fill="#0d0a1a" />
+        {/* Refracted Truth Rays */}
+        <rect x="2" y="8" width="2" height="1" fill="#f4f1ea" />
+        <rect x="12" y="5" width="2" height="1" fill="#38d864" />
+        <rect x="12" y="8" width="2" height="1" fill="#22d3ee" />
+        <rect x="12" y="11" width="2" height="1" fill="#f5b935" />
+        {/* Crystalline Prism Triangle */}
+        <rect x="7" y="3" width="2" height="2" fill="#f4f1ea" />
+        <rect x="6" y="5" width="4" height="2" fill="#22d3ee" />
+        <rect x="5" y="7" width="6" height="2" fill="#a855f7" />
+        <rect x="4" y="9" width="8" height="3" fill="#22d3ee" />
+        <rect x="6" y="7" width="4" height="4" fill="#f4f1ea" />
+        <rect x="7" y="8" width="2" height="2" fill="#38d864" />
       </svg>
     );
   }
@@ -1605,6 +1850,7 @@ export const RelicSprite: React.FC<{ iconType: string; size?: number; className?
     'eye-attention': { primary: '#9b5de5', secondary: '#3ac5eb', core: '#f5b935' },
     'core-tinyml': { primary: '#3ac5eb', secondary: '#38d864', core: '#f5b935' },
     'hourglass-deadline': { primary: '#e83b47', secondary: '#f5b935', core: '#3ac5eb' },
+    'prism-genai': { primary: '#22d3ee', secondary: '#a855f7', core: '#f4f1ea' },
     'git-blade': { primary: '#3ac5eb', secondary: '#f5b935', core: '#f4f1ea' },
     'sieve-data': { primary: '#f5b935', secondary: '#38d864', core: '#3ac5eb' },
     'chip-esp32': { primary: '#38d864', secondary: '#94a3b8', core: '#f5b935' },
@@ -1636,9 +1882,9 @@ export const RelicSprite: React.FC<{ iconType: string; size?: number; className?
 };
 
 /**
- * Pixel Badge Icons for the 5 Floor Bosses
+ * Pixel Badge Icons for the 5 Core Floor Bosses + Optional DLC Floor 7 Boss
  */
-export const BadgeSprite: React.FC<{ badgeId: string; size?: number; className?: string }> = ({
+const BadgeSpriteBase: React.FC<{ badgeId: string; size?: number; className?: string }> = ({
   badgeId,
   size = 36,
   className = '',
@@ -1649,6 +1895,7 @@ export const BadgeSprite: React.FC<{ badgeId: string; size?: number; className?:
     'badge-f3': '#9b5de5',
     'badge-f4': '#3ac5eb',
     'badge-f5': '#e83b47',
+    'badge-f7': '#22d3ee',
   };
   const color = colorByBadge[badgeId] || '#f5b935';
 
@@ -1670,7 +1917,52 @@ export const BadgeSprite: React.FC<{ badgeId: string; size?: number; className?:
   );
 };
 
-export const PixelLockSprite: React.FC<SpriteProps> = ({ size = 24, className = '' }) => (
+/**
+ * Pixel Lens Sprite for Active Relic "Lensa Eliminasi"
+ */
+const PixelLensSpriteBase: React.FC<SpriteProps> = ({ size = 18, className = '' }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    shapeRendering="crispEdges"
+    className={`pixelated ${className}`}
+    aria-hidden="true"
+  >
+    <rect x="4" y="2" width="6" height="2" fill="#f5b935" />
+    <rect x="2" y="4" width="2" height="6" fill="#f5b935" />
+    <rect x="10" y="4" width="2" height="6" fill="#f5b935" />
+    <rect x="4" y="10" width="6" height="2" fill="#f5b935" />
+    <rect x="4" y="4" width="6" height="6" fill="#22d3ee" />
+    <rect x="5" y="5" width="2" height="2" fill="#f4f1ea" />
+    <rect x="10" y="10" width="2" height="2" fill="#a87312" />
+    <rect x="12" y="12" width="2" height="2" fill="#a87312" />
+  </svg>
+);
+
+/**
+ * Pixel Potion Sprite for Boss "Ramuan Ingatan"
+ */
+const PixelPotionSpriteBase: React.FC<SpriteProps> = ({ size = 18, className = '' }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    shapeRendering="crispEdges"
+    className={`pixelated ${className}`}
+    aria-hidden="true"
+  >
+    <rect x="6" y="1" width="4" height="2" fill="#a87312" />
+    <rect x="5" y="3" width="6" height="2" fill="#94a3b8" />
+    <rect x="6" y="5" width="4" height="2" fill="#cbd5e1" />
+    <rect x="4" y="7" width="8" height="6" fill="#3ac5eb" />
+    <rect x="5" y="8" width="6" height="4" fill="#22d3ee" />
+    <rect x="5" y="8" width="2" height="2" fill="#f4f1ea" />
+    <rect x="5" y="13" width="6" height="2" fill="#0891b2" />
+  </svg>
+);
+
+const PixelLockSpriteBase: React.FC<SpriteProps> = ({ size = 24, className = '' }) => (
   <svg
     width={size}
     height={size}
@@ -1686,7 +1978,7 @@ export const PixelLockSprite: React.FC<SpriteProps> = ({ size = 24, className = 
   </svg>
 );
 
-export const PixelSwordSprite: React.FC<SpriteProps> = ({ size = 20, className = '' }) => (
+const PixelSwordSpriteBase: React.FC<SpriteProps> = ({ size = 20, className = '' }) => (
   <svg
     width={size}
     height={size}
@@ -1704,7 +1996,7 @@ export const PixelSwordSprite: React.FC<SpriteProps> = ({ size = 20, className =
   </svg>
 );
 
-export const DungeonDoorSprite: React.FC<{
+const DungeonDoorSpriteBase: React.FC<{
   unlocked: boolean;
   completed: boolean;
   accentColor: string;
@@ -1742,7 +2034,7 @@ export const DungeonDoorSprite: React.FC<{
   </svg>
 );
 
-export const CampfireSprite: React.FC<{
+const CampfireSpriteBase: React.FC<{
   stage: 0 | 1 | 2 | 3 | 4;
   size?: number;
   className?: string;
@@ -1819,7 +2111,7 @@ export const CampfireSprite: React.FC<{
   </svg>
 );
 
-export const PixelTimerSprite: React.FC<SpriteProps> = ({ size = 28, className = '' }) => (
+const PixelTimerSpriteBase: React.FC<SpriteProps> = ({ size = 28, className = '' }) => (
   <svg
     width={size}
     height={size}
@@ -1847,7 +2139,7 @@ export type CerminPuncakState = 'idle' | 'speaking' | 'shattered-into-light' | '
  * - 'speaking': resonating golden aura & rippling cyan/cream reflection waves
  * - 'shattered-into-light' / 'shattered': mirror shards dissolving into a radiant golden starlight burst for the summit ceremony
  */
-export const CerminPuncakSprite: React.FC<{
+const CerminPuncakSpriteBase: React.FC<{
   state?: CerminPuncakState;
   size?: number;
   className?: string;
@@ -1966,4 +2258,31 @@ export const CerminPuncakSprite: React.FC<{
   );
 };
 
-
+export const TitleCrestLogo = React.memo(TitleCrestLogoBase);
+TitleCrestLogo.displayName = 'TitleCrestLogo';
+export const PixelHeartSprite = React.memo(PixelHeartSpriteBase);
+PixelHeartSprite.displayName = 'PixelHeartSprite';
+export const AvatarSprite = React.memo(AvatarSpriteBase);
+AvatarSprite.displayName = 'AvatarSprite';
+export const MonsterSprite = React.memo(MonsterSpriteBase);
+MonsterSprite.displayName = 'MonsterSprite';
+export const RelicSprite = React.memo(RelicSpriteBase);
+RelicSprite.displayName = 'RelicSprite';
+export const BadgeSprite = React.memo(BadgeSpriteBase);
+BadgeSprite.displayName = 'BadgeSprite';
+export const PixelLensSprite = React.memo(PixelLensSpriteBase);
+PixelLensSprite.displayName = 'PixelLensSprite';
+export const PixelPotionSprite = React.memo(PixelPotionSpriteBase);
+PixelPotionSprite.displayName = 'PixelPotionSprite';
+export const PixelLockSprite = React.memo(PixelLockSpriteBase);
+PixelLockSprite.displayName = 'PixelLockSprite';
+export const PixelSwordSprite = React.memo(PixelSwordSpriteBase);
+PixelSwordSprite.displayName = 'PixelSwordSprite';
+export const DungeonDoorSprite = React.memo(DungeonDoorSpriteBase);
+DungeonDoorSprite.displayName = 'DungeonDoorSprite';
+export const CampfireSprite = React.memo(CampfireSpriteBase);
+CampfireSprite.displayName = 'CampfireSprite';
+export const PixelTimerSprite = React.memo(PixelTimerSpriteBase);
+PixelTimerSprite.displayName = 'PixelTimerSprite';
+export const CerminPuncakSprite = React.memo(CerminPuncakSpriteBase);
+CerminPuncakSprite.displayName = 'CerminPuncakSprite';

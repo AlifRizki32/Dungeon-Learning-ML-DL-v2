@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { DUNGEON_3D_PALETTE } from './sceneConfig';
 
 export interface DungeonParticleSystem {
-  mesh: THREE.InstancedMesh;
+  mesh: THREE.InstancedMesh | null;
+  count: number;
   update: (elapsedTime: number, reduceMotion: boolean) => void;
+  setIntensity: (progressRatio: number) => void;
+  setVisible: (visible: boolean) => void;
   dispose: () => void;
 }
 
@@ -25,6 +28,18 @@ export function createDungeonParticleSystem(
   scene: THREE.Scene,
   count = 40
 ): DungeonParticleSystem {
+  // Zero-allocation fast path for 'software' tier or reduceMotion === true
+  if (count <= 0) {
+    return {
+      mesh: null,
+      count: 0,
+      update: () => {},
+      setIntensity: () => {},
+      setVisible: () => {},
+      dispose: () => {},
+    };
+  }
+
   const geo = new THREE.OctahedronGeometry(0.11, 0);
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -88,7 +103,7 @@ export function createDungeonParticleSystem(
   scene.add(mesh);
 
   const update = (elapsedTime: number, reduceMotion: boolean) => {
-    if (reduceMotion) return;
+    if (reduceMotion || !mesh.visible) return;
 
     for (let i = 0; i < count; i++) {
       const s = seeds[i];
@@ -110,11 +125,23 @@ export function createDungeonParticleSystem(
     mesh.instanceMatrix.needsUpdate = true;
   };
 
+  const setIntensity = (progressRatio: number) => {
+    const clamped = Math.max(0, Math.min(1, progressRatio));
+    mat.emissiveIntensity = 0.4 + clamped * 0.65;
+    mat.emissive.setHex(
+      clamped >= 0.75 ? DUNGEON_3D_PALETTE.gold : DUNGEON_3D_PALETTE.phosphorGreen
+    );
+  };
+
+  const setVisible = (visible: boolean) => {
+    mesh.visible = visible;
+  };
+
   const dispose = () => {
     scene.remove(mesh);
     geo.dispose();
     mat.dispose();
   };
 
-  return { mesh, update, dispose };
+  return { mesh, count, update, setIntensity, setVisible, dispose };
 }

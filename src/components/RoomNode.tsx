@@ -1,6 +1,6 @@
 import React from 'react';
-import { motion } from 'framer-motion';
-import { TopicItem } from '../data/roadmap.js';
+import { m } from 'framer-motion';
+import type { TopicItem } from '../data/roadmap';
 import { calculateRoomXP } from '../game/formulas';
 import { AvatarSprite, MonsterSprite, PixelLockSprite, PixelSwordSprite } from './PixelSprites';
 
@@ -12,13 +12,13 @@ interface RoomNodeProps {
   isPlayerHere: boolean;
   newlyUnlocked: boolean;
   avatarId: string;
-  reduceMotion: boolean;
+  reduceMotion?: boolean;
   bestQuizScore?: number;
   zigzagAlign: 'left' | 'center' | 'right';
   onSelect: (topicId: string) => void;
 }
 
-export const RoomNode: React.FC<RoomNodeProps> = ({
+const RoomNodeBase: React.FC<RoomNodeProps> = ({
   topic,
   monsterType,
   unlocked,
@@ -26,12 +26,13 @@ export const RoomNode: React.FC<RoomNodeProps> = ({
   isPlayerHere,
   newlyUnlocked,
   avatarId,
-  reduceMotion,
+  reduceMotion = false,
   bestQuizScore,
   zigzagAlign,
   onSelect,
 }) => {
   const roomXP = calculateRoomXP(topic.weeks);
+  const isDlcTopic = topic.floorId === 7;
 
   const alignmentClass =
     zigzagAlign === 'left'
@@ -43,19 +44,21 @@ export const RoomNode: React.FC<RoomNodeProps> = ({
   const statusBorderClass = completed
     ? 'pixel-box-green'
     : unlocked
-    ? 'pixel-box-gold'
-    : 'pixel-box opacity-75';
+    ? isDlcTopic
+      ? 'pixel-box border-[#22d3ee] bg-[#0d1c2e]'
+      : 'pixel-box-gold'
+    : 'pixel-box bg-[#100c20] border-[#4f4382]';
 
   return (
-    <motion.div
+    <m.div
       initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 12 }}
       animate={
         newlyUnlocked && !reduceMotion
-          ? { opacity: 1, y: 0, scale: [1, 1.06, 1] }
+          ? { opacity: 1, y: 0, scale: [1, 1.05, 1] }
           : { opacity: 1, y: 0, scale: 1 }
       }
       transition={{ duration: reduceMotion ? 0.1 : 0.25 }}
-      className={`relative w-full md:w-[76%] lg:w-[68%] ${alignmentClass}`}
+      className={`perf-contain-card relative w-full md:w-[76%] lg:w-[68%] ${alignmentClass}`}
     >
       <button
         type="button"
@@ -78,8 +81,10 @@ export const RoomNode: React.FC<RoomNodeProps> = ({
                 completed
                   ? 'bg-[#0a1714] border-[#38d864]'
                   : unlocked
-                  ? 'bg-[#16101f] border-[#f5b935]'
-                  : 'bg-[#120d26] border-[#5c4e99]'
+                  ? isDlcTopic
+                    ? 'bg-[#0b1626] border-[#22d3ee]'
+                    : 'bg-[#16101f] border-[#f5b935]'
+                  : 'bg-[#120d26] border-[#6455a8]'
               }`}
             >
               {unlocked ? (
@@ -92,46 +97,64 @@ export const RoomNode: React.FC<RoomNodeProps> = ({
                 <PixelLockSprite size={28} />
               )}
 
-              {/* Room Number Corner Tag */}
-              <span className="absolute -top-2 -left-2 bg-[#0d0a1a] border border-[#f4f1ea] px-1.5 py-0.5 font-pixel text-[9px] text-[#f5b935]">
+              {/* Room Number Corner Tag (>= 10px readable pixel badge) */}
+              <span className="absolute -top-2.5 -left-2 bg-[#0d0a1a] border border-[#f4f1ea] px-1.5 py-0.5 font-pixel text-[10px] leading-none text-[#f5b935]">
                 #{topic.number}
               </span>
             </div>
 
             <div className="min-w-0 flex-1">
-              {/* Parallel / Guild Quest Kicker */}
+              {/* Parallel / Guild Quest / DLC Kicker */}
               {topic.parallel && (
-                <div className="font-pixel text-[9px] text-[#3ac5eb] mb-1">
+                <div className="font-pixel text-[10px] text-[#3ac5eb] mb-1 leading-snug">
                   {topic.floorId === 1
                     ? '★ SIDE QUEST PARALEL (TERBUKA SEJAK AWAL LANTAI 1)'
-                    : '★ GUILD QUEST PARALEL (EFEKTIF BERSAMA FASE 2-4)'}
+                    : '★ GUILD QUEST PARALEL (EFEKTIF BERSAMA FASE 2–4)'}
                 </div>
               )}
 
-              <div className="font-pixel text-xs sm:text-sm text-[#f4f1ea] leading-snug">
+              {isDlcTopic && (
+                <div className="font-pixel text-[10px] text-[#22d3ee] mb-1 leading-snug">
+                  ✨ EKSPANSI GENAI &amp; AGEN (OPSIONAL)
+                </div>
+              )}
+
+              {topic.recommendedFloor !== undefined && (
+                <div className="inline-block bg-[#16112b] border border-[#3ac5eb] px-2 py-0.5 font-pixel text-[10px] text-[#3ac5eb] mb-1">
+                  📌 Rekomendasi: Pasangan Lantai {topic.recommendedFloor}
+                </div>
+              )}
+
+              <div
+                className={`font-pixel text-xs sm:text-sm leading-snug ${
+                  unlocked ? 'text-[#f4f1ea]' : 'text-[#d8d3ec]'
+                }`}
+              >
                 {topic.name}
               </div>
 
-              <div className="font-vt text-lg sm:text-xl text-[#b3aad1] mt-0.5 leading-snug">
+              <div
+                className={`font-vt text-lg sm:text-xl mt-0.5 leading-snug ${
+                  unlocked ? 'text-[#c8c0e4]' : 'text-[#b3aad1]'
+                }`}
+              >
                 Cakupan: {topic.scope}
               </div>
 
               <div className="font-vt text-base sm:text-lg text-[#f5b935] mt-1 flex flex-wrap items-center gap-x-2 tabular-nums">
-                <span>Monster: {topic.monsterName}</span>
+                <span className={unlocked ? 'text-[#f5b935]' : 'text-[#cbd5e1]'}>
+                  Monster: {topic.monsterName}
+                </span>
                 <span aria-hidden="true">·</span>
-                <span>
+                <span className={unlocked ? 'text-[#f5b935]' : 'text-[#cbd5e1]'}>
                   Estimasi: {topic.weeks.min}-{topic.weeks.max} minggu
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="text-[#38d864]">+{roomXP} XP</span>
+                <span className="text-[#4ade80]">+{roomXP} XP</span>
                 {bestQuizScore !== undefined && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span
-                      className={
-                        bestQuizScore >= 70 ? 'text-[#3ac5eb]' : 'text-[#e83b47]'
-                      }
-                    >
+                    <span className={bestQuizScore >= 70 ? 'text-[#3ac5eb]' : 'text-[#ff6b7a]'}>
                       Skor Kuis Terbaik: {bestQuizScore}%
                     </span>
                   </>
@@ -149,19 +172,16 @@ export const RoomNode: React.FC<RoomNodeProps> = ({
           {/* Right: Player Sprite Presence & Action CTA Badge */}
           <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 border-t sm:border-t-0 border-[#3a306e] pt-2 sm:pt-0">
             {isPlayerHere && (
-              <motion.div
-                layoutId={reduceMotion ? undefined : 'player-map-token'}
-                transition={
-                  reduceMotion
-                    ? { duration: 0 }
-                    : { type: 'tween', duration: 0.35, ease: 'linear' }
-                }
+              <m.div
+                initial={reduceMotion ? { opacity: 1 } : { opacity: 0, scale: 0.88 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: reduceMotion ? 0 : 0.22 }}
                 className="flex items-center gap-1.5 bg-[#0d0a1a] border-2 border-[#38d864] px-2 py-1"
                 title="Posisi Petualang Saat Ini"
               >
                 <AvatarSprite avatarId={avatarId} size={28} />
-                <span className="font-pixel text-[8px] text-[#38d864]">POSISI</span>
-              </motion.div>
+                <span className="font-pixel text-[10px] text-[#38d864]">POSISI</span>
+              </m.div>
             )}
 
             <div
@@ -169,8 +189,10 @@ export const RoomNode: React.FC<RoomNodeProps> = ({
                 completed
                   ? 'bg-[#1d8a3d] text-[#f4f1ea] border-[#f4f1ea]'
                   : unlocked
-                  ? 'bg-[#f5b935] text-[#0d0a1a] border-[#f4f1ea]'
-                  : 'bg-[#16112b] text-[#b3aad1] border-[#5c4e99]'
+                  ? isDlcTopic
+                    ? 'bg-[#22d3ee] text-[#0d0a1a] border-[#f4f1ea]'
+                    : 'bg-[#f5b935] text-[#0d0a1a] border-[#f4f1ea]'
+                  : 'bg-[#16112b] text-[#d8d3ec] border-[#6455a8]'
               }`}
             >
               {completed ? (
@@ -187,6 +209,9 @@ export const RoomNode: React.FC<RoomNodeProps> = ({
           </div>
         </div>
       </button>
-    </motion.div>
+    </m.div>
   );
 };
+
+export const RoomNode = React.memo(RoomNodeBase);
+RoomNode.displayName = 'RoomNode';

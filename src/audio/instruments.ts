@@ -30,8 +30,21 @@ export function getSharedAudioContext(createIfMissing = true): AudioContext | nu
   }
 }
 
+export function hasSharedAudioContext(): boolean {
+  return sharedAudioContext !== null;
+}
+
 /**
- * Unlocks and resumes the shared AudioContext upon explicit user interaction.
+ * Records that a user gesture occurred without eagerly constructing an AudioContext.
+ * AudioContext will only be created once music or SFX is actually enabled or previewed.
+ */
+export function markUserInteractionUnlocked(): void {
+  userInteractionUnlocked = true;
+}
+
+/**
+ * Unlocks and resumes the shared AudioContext upon explicit user interaction
+ * when audio playback is actually required.
  */
 export function unlockSharedAudioContext(): AudioContext | null {
   userInteractionUnlocked = true;
@@ -45,6 +58,38 @@ export function unlockSharedAudioContext(): AudioContext | null {
     // Ignore resume errors in restricted environments
   }
   return ctx;
+}
+
+/**
+ * Suspends an existing AudioContext (e.g. when the browser tab becomes hidden).
+ * Never creates a new AudioContext if none exists.
+ */
+export function suspendSharedAudioContext(): void {
+  const ctx = getSharedAudioContext(false);
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'running') {
+      void ctx.suspend().catch(() => {});
+    }
+  } catch {
+    // Ignore suspend errors in restricted environments
+  }
+}
+
+/**
+ * Resumes an existing suspended AudioContext (e.g. when the browser tab becomes visible).
+ * Never creates a new AudioContext if none exists.
+ */
+export function resumeSharedAudioContext(): void {
+  const ctx = getSharedAudioContext(false);
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  } catch {
+    // Ignore resume errors in restricted environments
+  }
 }
 
 export function isAudioInteractionUnlocked(): boolean {
@@ -80,6 +125,17 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
   }
 }
 
+function safeDisconnect(...nodes: (AudioNode | null | undefined)[]): void {
+  for (const node of nodes) {
+    if (!node) continue;
+    try {
+      node.disconnect();
+    } catch {
+      // Ignore disconnect errors after teardown
+    }
+  }
+}
+
 export interface LeadVoiceOptions {
   freq: number;
   startTime: number;
@@ -89,6 +145,8 @@ export interface LeadVoiceOptions {
   vibratoDepth?: number;
   vibratoRate?: number;
   cutoffFreq?: number;
+  /** Skip creating a per-note BiquadFilterNode when destination is already a shared filtered bus. */
+  skipFilter?: boolean;
 }
 
 /**
@@ -109,22 +167,25 @@ export function playLeadVoice(
     vibratoDepth = 3.2,
     vibratoRate = 5.5,
     cutoffFreq = 3200,
+    skipFilter = false,
   } = opts;
 
   if (freq <= 0 || duration <= 0) return;
 
   try {
     const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
+    const filter = skipFilter ? null : ctx.createBiquadFilter();
     const env = ctx.createGain();
 
     osc.type = waveform;
     osc.frequency.setValueAtTime(freq, startTime);
 
-    // Warm low-pass filter so square/sawtooth waves are pleasant for long study sessions
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(cutoffFreq, startTime);
-    filter.Q.setValueAtTime(0.7, startTime);
+    if (filter) {
+      // Warm low-pass filter so square/sawtooth waves are pleasant for long study sessions
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(cutoffFreq, startTime);
+      filter.Q.setValueAtTime(0.7, startTime);
+    }
 
     const attack = Math.min(0.014, duration * 0.2);
     const decay = Math.min(0.08, duration * 0.35);
@@ -135,7 +196,10 @@ export function playLeadVoice(
     env.gain.setValueAtTime(0.0001, startTime);
     env.gain.linearRampToValueAtTime(volume, startTime + attack);
     env.gain.linearRampToValueAtTime(sustainLevel, startTime + attack + decay);
-    env.gain.setValueAtTime(sustainLevel, Math.max(startTime + attack + decay, startTime + duration - release));
+    env.gain.setValueAtTime(
+      sustainLevel,
+      Math.max(startTime + attack + decay, startTime + duration - release)
+    );
     env.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
     // Optional vibrato on sustained notes (> 0.22s)
@@ -147,16 +211,27 @@ export function playLeadVoice(
       lfo.type = 'sine';
       lfo.frequency.setValueAtTime(vibratoRate, startTime);
       lfoGain.gain.setValueAtTime(0.001, startTime);
-      lfoGain.gain.linearRampToValueAtTime(vibratoDepth, startTime + Math.min(0.15, duration * 0.5));
+      lfoGain.gain.linearRampToValueAtTime(
+        vibratoDepth,
+        startTime + Math.min(0.15, duration * 0.5)
+      );
       lfo.connect(lfoGain);
       lfoGain.connect(osc.frequency);
       lfo.start(startTime);
       lfo.stop(stopTime);
     }
 
-    osc.connect(filter);
-    filter.connect(env);
+    if (filter) {
+      osc.connect(filter);
+      filter.connect(env);
+    } else {
+      osc.connect(env);
+    }
     env.connect(destination);
+
+    osc.onended = () => {
+      safeDisconnect(osc, filter, env, lfo, lfoGain);
+    };
 
     osc.start(startTime);
     osc.stop(stopTime);
@@ -171,6 +246,9 @@ export interface HarmonyVoiceOptions {
   duration: number;
   waveform?: ChiptuneWaveform;
   volume?: number;
+  cutoffFreq?: number;
+  /** Skip creating a per-note BiquadFilterNode when destination is already a shared filtered bus. */
+  skipFilter?: boolean;
 }
 
 /**
@@ -187,20 +265,24 @@ export function playHarmonyVoice(
     duration,
     waveform = 'triangle',
     volume = 0.09,
+    cutoffFreq = 2400,
+    skipFilter = false,
   } = opts;
 
   if (freq <= 0 || duration <= 0) return;
 
   try {
     const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
+    const filter = skipFilter ? null : ctx.createBiquadFilter();
     const env = ctx.createGain();
 
     osc.type = waveform;
     osc.frequency.setValueAtTime(freq, startTime);
 
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2400, startTime);
+    if (filter) {
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(cutoffFreq, startTime);
+    }
 
     const attack = Math.min(0.018, duration * 0.25);
     const stopTime = startTime + duration + 0.015;
@@ -209,9 +291,17 @@ export function playHarmonyVoice(
     env.gain.linearRampToValueAtTime(volume, startTime + attack);
     env.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
-    osc.connect(filter);
-    filter.connect(env);
+    if (filter) {
+      osc.connect(filter);
+      filter.connect(env);
+    } else {
+      osc.connect(env);
+    }
     env.connect(destination);
+
+    osc.onended = () => {
+      safeDisconnect(osc, filter, env);
+    };
 
     osc.start(startTime);
     osc.stop(stopTime);
@@ -226,6 +316,8 @@ export interface BassVoiceOptions {
   duration: number;
   waveform?: ChiptuneWaveform;
   volume?: number;
+  /** Skip creating a per-note BiquadFilterNode when destination is already a shared filtered bus. */
+  skipFilter?: boolean;
 }
 
 /**
@@ -242,20 +334,23 @@ export function playBassVoice(
     duration,
     waveform = 'triangle',
     volume = 0.16,
+    skipFilter = false,
   } = opts;
 
   if (freq <= 0 || duration <= 0) return;
 
   try {
     const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
+    const filter = skipFilter ? null : ctx.createBiquadFilter();
     const env = ctx.createGain();
 
     osc.type = waveform;
     osc.frequency.setValueAtTime(freq, startTime);
 
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(950, startTime);
+    if (filter) {
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(950, startTime);
+    }
 
     const attack = 0.008;
     const sustain = Math.max(0.001, volume * 0.68);
@@ -266,15 +361,31 @@ export function playBassVoice(
     env.gain.linearRampToValueAtTime(sustain, startTime + Math.min(0.07, duration * 0.5));
     env.gain.exponentialRampToValueAtTime(0.0001, stopTime);
 
-    osc.connect(filter);
-    filter.connect(env);
+    if (filter) {
+      osc.connect(filter);
+      filter.connect(env);
+    } else {
+      osc.connect(env);
+    }
     env.connect(destination);
+
+    osc.onended = () => {
+      safeDisconnect(osc, filter, env);
+    };
 
     osc.start(startTime);
     osc.stop(stopTime);
   } catch {
     // Ignore scheduling errors
   }
+}
+
+export interface PercussionVoiceOptions {
+  /**
+   * Optional shared persistent BiquadFilterNode bus for noise-based percussion (snare/hat).
+   * When provided, zero per-note BiquadFilterNode instances are allocated.
+   */
+  noiseFilterBus?: BiquadFilterNode;
 }
 
 /**
@@ -285,7 +396,8 @@ export function playPercussionVoice(
   destination: AudioNode,
   type: PercussionType,
   startTime: number,
-  volume = 0.08
+  volume = 0.08,
+  opts?: PercussionVoiceOptions
 ): void {
   if (volume <= 0) return;
 
@@ -307,6 +419,9 @@ export function playPercussionVoice(
 
       osc.connect(env);
       env.connect(destination);
+      osc.onended = () => {
+        safeDisconnect(osc, env);
+      };
       osc.start(startTime);
       osc.stop(startTime + dur + 0.015);
       return;
@@ -318,21 +433,34 @@ export function playPercussionVoice(
     const source = ctx.createBufferSource();
     source.buffer = noiseBuffer;
 
-    const filter = ctx.createBiquadFilter();
+    const sharedBus = opts?.noiseFilterBus ?? null;
+    const localFilter = sharedBus ? null : ctx.createBiquadFilter();
     const env = ctx.createGain();
 
     if (type === 'snare') {
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(1650, startTime);
-      filter.Q.setValueAtTime(0.9, startTime);
+      if (sharedBus) {
+        sharedBus.frequency.setValueAtTime(1650, startTime);
+      } else if (localFilter) {
+        localFilter.type = 'bandpass';
+        localFilter.frequency.setValueAtTime(1650, startTime);
+        localFilter.Q.setValueAtTime(0.9, startTime);
+      }
 
       const dur = 0.11;
       env.gain.setValueAtTime(volume * 0.85, startTime);
       env.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
-      source.connect(filter);
-      filter.connect(env);
-      env.connect(destination);
+      if (sharedBus) {
+        source.connect(env);
+        env.connect(sharedBus);
+      } else if (localFilter) {
+        source.connect(localFilter);
+        localFilter.connect(env);
+        env.connect(destination);
+      }
+      source.onended = () => {
+        safeDisconnect(source, localFilter, env);
+      };
       source.start(startTime, 0, dur + 0.01);
       source.stop(startTime + dur + 0.01);
 
@@ -346,19 +474,34 @@ export function playPercussionVoice(
       snapEnv.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.065);
       snapOsc.connect(snapEnv);
       snapEnv.connect(destination);
+      snapOsc.onended = () => {
+        safeDisconnect(snapOsc, snapEnv);
+      };
       snapOsc.start(startTime);
       snapOsc.stop(startTime + 0.07);
     } else if (type === 'hat') {
-      filter.type = 'highpass';
-      filter.frequency.setValueAtTime(5800, startTime);
+      if (sharedBus) {
+        sharedBus.frequency.setValueAtTime(5800, startTime);
+      } else if (localFilter) {
+        localFilter.type = 'highpass';
+        localFilter.frequency.setValueAtTime(5800, startTime);
+      }
 
       const dur = 0.045;
       env.gain.setValueAtTime(volume * 0.45, startTime);
       env.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
 
-      source.connect(filter);
-      filter.connect(env);
-      env.connect(destination);
+      if (sharedBus) {
+        source.connect(env);
+        env.connect(sharedBus);
+      } else if (localFilter) {
+        source.connect(localFilter);
+        localFilter.connect(env);
+        env.connect(destination);
+      }
+      source.onended = () => {
+        safeDisconnect(source, localFilter, env);
+      };
       source.start(startTime, 0, dur + 0.01);
       source.stop(startTime + dur + 0.01);
     }

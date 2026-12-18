@@ -1,21 +1,24 @@
-import test from 'node:test';
+import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  StudySession,
   calculateProjectedCompletion,
   getCampfireStage,
   getLast8WeeksBuckets,
   getWeekStartDateKey,
+  sanitizePersistedState,
   validateAndParseSaveJSON,
 } from './campTracker';
+import type { StudySession } from './campTracker';
+import { ensureAllFloorsLoaded } from './contentLoader';
 import { useGameStore } from '../store/useGameStore';
 
+before(async () => {
+  await ensureAllFloorsLoaded();
+});
+
 test('getWeekStartDateKey returns Monday YYYY-MM-DD for any day of week', () => {
-  // 2026-10-30 is a Friday -> Monday is 2026-10-26
   assert.equal(getWeekStartDateKey('2026-10-30'), '2026-10-26');
-  // 2026-11-01 is a Sunday -> Monday is 2026-10-26
   assert.equal(getWeekStartDateKey('2026-11-01'), '2026-10-26');
-  // 2026-10-26 is a Monday -> 2026-10-26
   assert.equal(getWeekStartDateKey('2026-10-26'), '2026-10-26');
 });
 
@@ -24,7 +27,7 @@ test('getLast8WeeksBuckets aggregates hours across 8 calendar weeks accurately',
     {
       id: 's1',
       topicId: 'topic-1',
-      durationMinutes: 120, // 2h in current week
+      durationMinutes: 120,
       date: '2026-10-30',
       source: 'manual',
       createdAt: 1,
@@ -32,7 +35,7 @@ test('getLast8WeeksBuckets aggregates hours across 8 calendar weeks accurately',
     {
       id: 's2',
       topicId: 'topic-2',
-      durationMinutes: 90, // 1.5h in current week
+      durationMinutes: 90,
       date: '2026-10-27',
       source: 'pomodoro',
       createdAt: 2,
@@ -40,7 +43,7 @@ test('getLast8WeeksBuckets aggregates hours across 8 calendar weeks accurately',
     {
       id: 's3',
       topicId: 'topic-1',
-      durationMinutes: 180, // 3h in M-1 (previous week)
+      durationMinutes: 180,
       date: '2026-10-20',
       source: 'manual',
       createdAt: 3,
@@ -60,20 +63,20 @@ test('getLast8WeeksBuckets aggregates hours across 8 calendar weeks accurately',
 
 test('getCampfireStage scales from stage 0 to stage 4 based on weekly target', () => {
   assert.equal(getCampfireStage(0, 9).stage, 0);
-  assert.equal(getCampfireStage(2, 9).stage, 1); // 22%
-  assert.equal(getCampfireStage(4.5, 9).stage, 2); // 50%
-  assert.equal(getCampfireStage(7.5, 9).stage, 3); // 83%
-  assert.equal(getCampfireStage(9, 9).stage, 4); // 100%
-  assert.equal(getCampfireStage(12, 9).stage, 4); // >100%
+  assert.equal(getCampfireStage(2, 9).stage, 1);
+  assert.equal(getCampfireStage(4.5, 9).stage, 2);
+  assert.equal(getCampfireStage(7.5, 9).stage, 3);
+  assert.equal(getCampfireStage(9, 9).stage, 4);
+  assert.equal(getCampfireStage(12, 9).stage, 4);
 });
 
 test('calculateProjectedCompletion uses actual average hours per week when sessions exist', () => {
-  const refDate = new Date(2026, 9, 30, 12, 0, 0); // Oct 30, 2026
+  const refDate = new Date(2026, 9, 30, 12, 0, 0);
   const sessions: StudySession[] = [
     {
       id: 's1',
       topicId: 'topic-1',
-      durationMinutes: 600, // 10 hours in current week
+      durationMinutes: 600,
       date: '2026-10-30',
       source: 'manual',
       createdAt: 1,
@@ -86,13 +89,13 @@ test('calculateProjectedCompletion uses actual average hours per week when sessi
   assert.ok(proj.projectedMonthYear.length > 4);
 });
 
-test('validateAndParseSaveJSON accepts valid saves and rejects invalid JSON', () => {
+test('validateAndParseSaveJSON accepts valid saves, rejects invalid JSON & state: null, and blocks prototype pollution', () => {
   const goodSave = JSON.stringify({
     state: {
       playerName: 'Arsitek Neural',
       xp: 450,
-      completedRooms: ['topic-1', 'topic-6'],
-      weeklyTargetHours: 12,
+      completedRooms: ['topic-1', 'topic-6', 'topic-6', 'evil-room'],
+      weeklyTargetHours: 99,
     },
     version: 1,
   });
@@ -102,18 +105,58 @@ test('validateAndParseSaveJSON accepts valid saves and rejects invalid JSON', ()
   if (res.valid) {
     assert.equal(res.data.playerName, 'Arsitek Neural');
     assert.equal(res.data.xp, 450);
-    assert.equal(res.data.weeklyTargetHours, 12);
+    assert.deepEqual(res.data.completedRooms, ['topic-1', 'topic-6']);
+    // weeklyTargetHours clamped to 1..60
+    assert.equal(res.data.weeklyTargetHours, 60);
   }
 
-  const badSave = validateAndParseSaveJSON('{ broken json ');
-  assert.equal(badSave.valid, false);
+  assert.equal(validateAndParseSaveJSON('{ broken json ').valid, false);
+  assert.equal(validateAndParseSaveJSON(JSON.stringify({ state: null, version: 3 })).valid, false);
+
+  // Prototype pollution defense in JSON import & sanitizePersistedState
+  const poisonedRaw =
+    '{"state":{"playerName":"Hacker","xp":100,"__proto__":{"polluted":true},"summaries":{"__proto__":"bad","constructor":"bad","prototype":"bad","t1c1":"ok"},"studySessions":[{"id":"s1","topicId":"topic-1","durationMinutes":9999,"date":"2026-11-01","source":"manual","createdAt":1},{"id":"s2","topicId":"topic-1","durationMinutes":45,"date":"2026-11-01","note":"' +
+    'N'.repeat(700) +
+    '","source":"manual","createdAt":2}]}}';
+  const poisonedRes = validateAndParseSaveJSON(poisonedRaw);
+  assert.equal(poisonedRes.valid, true);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  if (poisonedRes.valid) {
+    const summaries = poisonedRes.data.summaries as Record<string, string>;
+    assert.deepEqual(Object.keys(summaries), ['t1c1']);
+    const sessions = poisonedRes.data.studySessions as StudySession[];
+    assert.equal(sessions.length, 1); // 9999 min rejected (> 1440)
+    assert.equal(sessions[0].note?.length, 500);
+  }
+
+  const directSanitized = sanitizePersistedState(
+    JSON.parse('{"xp":50,"performanceMode":"low","constructor":{"prototype":{"evil":1}}}')
+  );
+  assert.equal(directSanitized.xp, 50);
+  assert.equal(directSanitized.performanceMode, 'low');
+  assert.equal(({} as Record<string, unknown>).evil, undefined);
+
+  // performanceMode allowlist ('auto' | 'low' | 'high', invalid -> 'auto')
+  const validPerfSave = validateAndParseSaveJSON(
+    JSON.stringify({ version: 3, state: { xp: 10, performanceMode: 'high' } })
+  );
+  assert.equal(validPerfSave.valid, true);
+  if (validPerfSave.valid) {
+    assert.equal(validPerfSave.data.performanceMode, 'high');
+  }
+  const invalidPerfSave = validateAndParseSaveJSON(
+    JSON.stringify({ version: 3, state: { xp: 10, performanceMode: 'turbo-invalid' } })
+  );
+  assert.equal(invalidPerfSave.valid, true);
+  if (invalidPerfSave.valid) {
+    assert.equal(invalidPerfSave.data.performanceMode, 'auto');
+  }
 });
 
 test('P-06: export -> reset -> import preserves every persisted key with non-default values', () => {
   const store = useGameStore.getState();
   store.resetProgress();
 
-  // Populate non-default values for EVERY persisted key in the current schema
   useGameStore.setState({
     version: 3,
     hasStarted: true,
@@ -136,8 +179,8 @@ test('P-06: export -> reset -> import preserves every persisted key with non-def
     },
     specialization: 'Embedded ML / TinyML & Edge AI',
     certificateIssuedAt: '2026-11-03T10:00:00.000Z',
-    relics: ['relic-1', 'relic-g1', 'relic-m1'],
-    badges: ['badge-1'],
+    relics: ['relic-boss-1', 'relic-gq-21', 'relic-m1'],
+    badges: ['badge-f1'],
     quizBestScores: { 'topic-1': 100, 'topic-6': 80 },
     bestScoreByTopic: { 'topic-1': 100, 'topic-6': 80 },
     quizBonusClaimedRooms: ['topic-1'],
@@ -152,8 +195,27 @@ test('P-06: export -> reset -> import preserves every persisted key with non-def
       3: { clearedPhases: [], potions: 3, lastVariantByPhase: {} },
       4: { clearedPhases: [], potions: 2, lastVariantByPhase: {} },
       5: { clearedPhases: [1], potions: 2, lastVariantByPhase: { 1: 1 } },
+      7: { clearedPhases: [], potions: 3, lastVariantByPhase: {} },
     },
     dojoDailyXP: { date: '2026-11-03', xp: 14 },
+    reviewDailyXP: { date: '2026-11-03', xp: 12, cardsReviewed: 4, potionProgress: 4 },
+    reviewMemoryPotions: 2,
+    dailyQuests: {
+      date: '2026-11-03',
+      chunkDone: true,
+      reviewCount: 4,
+      battleDone: false,
+      claimedIds: ['chunk'],
+    },
+    streakShield: { lastUsedWeek: '2026-11-02' },
+    pomodoro: {
+      status: 'paused',
+      mode: 'focus',
+      topicId: 'topic-6',
+      targetMinutes: 30,
+      startedAt: null,
+      elapsedSeconds: 420,
+    },
     evidenceNotes: {
       'topic-21': 'Repo Git dengan 12 commit rapi dan pytest hijau.',
       '21': 'Repo Git dengan 12 commit rapi dan pytest hijau.',
@@ -179,12 +241,17 @@ test('P-06: export -> reset -> import preserves every persisted key with non-def
       3: 'topic-13',
       4: 'topic-19',
       5: 'topic-22',
+      7: 'topic-29',
     },
     soundEnabled: true,
     sfxVolume: 0.6,
     musicEnabled: true,
     musicVolume: 0.25,
     reduceMotion: true,
+    performanceMode: 'low',
+    readingFont: 'pixel',
+    crtScanlines: true,
+    unlockedDlcPreview: true,
     lessonProgress: {
       t1c1: {
         done: true,
@@ -210,14 +277,12 @@ test('P-06: export -> reset -> import preserves every persisted key with non-def
   const exportedRaw = useGameStore.getState().exportSaveJSON();
   const exportedParsed = JSON.parse(exportedRaw);
 
-  // Reset store completely to defaults
   useGameStore.getState().resetProgress();
   assert.equal(useGameStore.getState().xp, 0);
   assert.deepEqual(useGameStore.getState().lessonProgress, {});
   assert.deepEqual(useGameStore.getState().summaries, {});
   assert.deepEqual(useGameStore.getState().reviewQueue, {});
 
-  // Import the exported JSON
   const importRes = useGameStore.getState().importSaveJSON(exportedRaw);
   assert.equal(importRes.success, true);
 
@@ -228,11 +293,11 @@ test('P-06: export -> reset -> import preserves every persisted key with non-def
   assert.deepEqual(reExportedParsed.state, exportedParsed.state);
 });
 
-test('P-06: importing older v1 and v2 save shapes migrates without data loss', () => {
+test('P-06: importing older v1 and v2 save shapes migrates without data loss (including master-*/tower-* & v2 evidenceNotes mirror)', () => {
   const store = useGameStore.getState();
   store.resetProgress();
 
-  // 1. v1 shape (no spellsUnlocked, quizBestScores only, legacy tower-1..7 IDs)
+  // 1. v1 shape (no spellsUnlocked, quizBestScores only, legacy tower-1 + master-2 IDs)
   const v1Save = JSON.stringify({
     version: 1,
     state: {
@@ -243,7 +308,7 @@ test('P-06: importing older v1 and v2 save shapes migrates without data loss', (
       lastActiveDate: '2026-11-01',
       completedRooms: ['topic-1', 'topic-6', 'topic-7'],
       defeatedBosses: ['boss-1'],
-      completedTowerQuests: ['tower-1', 'tower-2'],
+      completedTowerQuests: ['tower-1', 'master-2'],
       quizBestScores: { 'topic-1': 100, 'topic-6': 80 },
       relics: ['relic-1'],
       badges: ['badge-1'],
@@ -262,7 +327,7 @@ test('P-06: importing older v1 and v2 save shapes migrates without data loss', (
   assert.ok(stateAfterV1.relics.includes('relic-m1'));
   assert.ok(stateAfterV1.relics.includes('relic-m2'));
 
-  // 2. v2 shape (flat bossProgress object)
+  // 2. v2 shape (flat bossProgress object + numeric evidenceNotes)
   const v2Save = JSON.stringify({
     version: 2,
     state: {
@@ -290,6 +355,7 @@ test('P-06: importing older v1 and v2 save shapes migrates without data loss', (
   });
   assert.deepEqual(stateAfterV2.bossProgress[2].clearedPhases, []);
   assert.equal(stateAfterV2.evidenceNotes['21'], 'Catatan bukti v2');
+  assert.equal(stateAfterV2.evidenceNotes['topic-21'], 'Catatan bukti v2');
 });
 
 test('P-06: per-field bounds drop invalid entries without failing import, and failed/oversized imports keep existing save intact', () => {
@@ -325,15 +391,15 @@ test('P-06: per-field bounds drop invalid entries without failing import, and fa
         t1c3: 'not-a-bool',
       },
       lessonProgress: {
-        t1c1: { done: true, attempts: 3, attemptedActivities: ['guess', 999, 'p0'] },
+        t1c1: { done: true, attempts: 3, attemptedActivities: ['guess', 999, 'p0', 'p0'] },
         badEntry: 'invalid',
       },
       activeFloorId: 99,
       activeNodeByFloor: {
-        1: 'topic-2', // valid on floor 1
-        2: 'topic-999', // invalid node ID -> dropped
-        3: 'topic-1', // belongs to floor 1, not floor 3 -> dropped
-        4: 'boss-4', // valid boss on floor 4
+        1: 'topic-2',
+        2: 'topic-999',
+        3: 'topic-1',
+        4: 'boss-4',
       },
     },
   });
@@ -346,6 +412,7 @@ test('P-06: per-field bounds drop invalid entries without failing import, and fa
   assert.equal(after.summaries.t1c1.length, 400);
   assert.equal('badType' in after.summaries, false);
   assert.equal(after.evidenceNotes['21'].length, 300);
+  assert.equal(after.evidenceNotes['topic-21'].length, 300);
   assert.equal('badNote' in after.evidenceNotes, false);
   assert.equal(after.reflections.q1.length, 500);
   assert.equal(after.reflections.q2, 'Valid reflection');
@@ -359,16 +426,15 @@ test('P-06: per-field bounds drop invalid entries without failing import, and fa
   assert.deepEqual(after.lessonProgress, {
     t1c1: { done: true, attempts: 3, attemptedActivities: ['guess', 'p0'] },
   });
-  // activeFloorId 99 was dropped so default 1 remains
   assert.equal(after.activeFloorId, 1);
-  // Floor 1 ('topic-2') and Floor 4 ('boss-4') kept; Floor 2 and Floor 3 fell back to default floor first topics
   assert.equal(after.activeNodeByFloor[1], 'topic-2');
   assert.equal(after.activeNodeByFloor[2], 'topic-7');
   assert.equal(after.activeNodeByFloor[3], 'topic-12');
   assert.equal(after.activeNodeByFloor[4], 'boss-4');
 
-  // Verify failed / oversized imports keep existing save completely intact
-  const snapshotBeforeFail = useGameStore.getState().exportSaveJSON().state;
+  // Verify failed / oversized imports keep existing save completely intact (FIXED: JSON.parse!)
+  const snapshotBeforeFail = JSON.parse(useGameStore.getState().exportSaveJSON()).state;
+  assert.ok(snapshotBeforeFail && typeof snapshotBeforeFail === 'object');
 
   const oversized = 'x'.repeat(1024 * 1024 + 10);
   const resOversized = useGameStore.getState().importSaveJSON(oversized);
@@ -378,8 +444,6 @@ test('P-06: per-field bounds drop invalid entries without failing import, and fa
   const resMalformed = useGameStore.getState().importSaveJSON('{not valid json');
   assert.equal(resMalformed.success, false);
 
-  const snapshotAfterFail = useGameStore.getState().exportSaveJSON().state;
+  const snapshotAfterFail = JSON.parse(useGameStore.getState().exportSaveJSON()).state;
   assert.deepStrictEqual(snapshotAfterFail, snapshotBeforeFail);
 });
-
-

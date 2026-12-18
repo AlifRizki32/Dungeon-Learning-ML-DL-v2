@@ -3,12 +3,18 @@ import {
   BarsVisual,
   CodeBlockVisual,
   DotGridVisual,
+  InteractiveLabVisual,
   LessonVisual,
   LinePlotVisual,
   MatrixGridVisual,
   formatBarValue,
   formatMatrixCell,
 } from '../game/lessonEngine';
+import { useReducedMotion } from '../hooks/useReducedMotion';
+
+const LazyMiniLabRenderer = React.lazy(() =>
+  import('./InteractiveLabs').then((mod) => ({ default: mod.MiniLabRenderer }))
+);
 
 interface LessonVisualRendererProps {
   visual?: LessonVisual;
@@ -132,11 +138,11 @@ const DotGridRenderer: React.FC<{
       className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 sm:p-4 space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2352] pb-2">
-        <span className="font-pixel text-[9px] text-[#3ac5eb]">
+        <span className="font-pixel text-[10px] text-[#3ac5eb]">
           VISUAL PETAK PIKSEL ({total.toLocaleString('id-ID')} KOTAK · {columns} KOLOM)
         </span>
         {hasAnyActive && (
-          <span className="font-pixel text-[8px] px-2 py-0.5 bg-[#16112b] border border-[#f5b935] text-[#f5b935]">
+          <span className="font-pixel text-[10px] px-2 py-0.5 bg-[#16112b] border border-[#f5b935] text-[#f5b935]">
             SOROTAN AKTIF
           </span>
         )}
@@ -185,7 +191,7 @@ const DotGridRenderer: React.FC<{
                   isDense
                     ? 'min-w-[4px] min-h-[4px]'
                     : isMedium
-                    ? 'min-w-[16px] min-h-[16px] border text-[9px] font-mono font-bold'
+                    ? 'min-w-[16px] min-h-[16px] border text-[10px] font-mono font-bold'
                     : 'min-w-[26px] min-h-[26px] border-2 text-xs font-mono font-bold'
                 } ${dimmed ? 'opacity-25' : 'opacity-100'} ${
                   isHighlighted && !isDense
@@ -247,7 +253,7 @@ const DotGridRenderer: React.FC<{
                   )}
                 </div>
               </div>
-              <span className="font-pixel text-[9px] text-[#f5b935] shrink-0 tabular-nums">
+              <span className="font-pixel text-[10px] text-[#f5b935] shrink-0 tabular-nums">
                 {g.count.toLocaleString('id-ID')}
                 {isHighlighted ? ' ★' : ''}
               </span>
@@ -283,7 +289,7 @@ const BarsRenderer: React.FC<{
       data-testid="lesson-visual-bars"
       className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 sm:p-4 space-y-2.5"
     >
-      <div className="font-pixel text-[9px] text-[#38d864] border-b border-[#2b2352] pb-1.5">
+      <div className="font-pixel text-[10px] text-[#38d864] border-b border-[#2b2352] pb-1.5">
         DIAGRAM BATANG PIKSEL
       </div>
 
@@ -430,7 +436,7 @@ const LinePlotRenderer: React.FC<{
       className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 sm:p-4 space-y-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2352] pb-1.5">
-        <span className="font-pixel text-[9px] text-[#3ac5eb]">
+        <span className="font-pixel text-[10px] text-[#3ac5eb]">
           BIDANG KOORDINAT PIKSEL (X-Y)
         </span>
         {lineDef && (
@@ -599,7 +605,7 @@ const MatrixGridRenderer: React.FC<{
       data-testid="lesson-visual-matrixGrid"
       className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 sm:p-4 space-y-2.5"
     >
-      <div className="font-pixel text-[9px] text-[#f5b935] border-b border-[#2b2352] pb-1.5">
+      <div className="font-pixel text-[10px] text-[#f5b935] border-b border-[#2b2352] pb-1.5">
         MATRIKS &amp; VEKTOR PIKSEL
       </div>
 
@@ -786,8 +792,8 @@ const CodeBlockRenderer: React.FC<{
       data-testid="lesson-visual-codeBlock"
       className="bg-[#070510] border-2 border-[#5c4e99] p-3 sm:p-4 space-y-2"
     >
-      <div className="font-pixel text-[9px] text-[#38d864] border-b border-[#2b2352] pb-1.5">
-        KODE PYTHON (TEKS MURNI · BARIS BERNOMOR)
+      <div className="font-pixel text-[10px] text-[#38d864] border-b border-[#2b2352] pb-1.5">
+        KODE {visual.language ? visual.language.toUpperCase() : 'PYTHON'} (TEKS MURNI · BARIS BERNOMOR)
       </div>
       <div className="overflow-x-auto">
         <pre className="font-mono text-xs sm:text-sm space-y-1">
@@ -807,9 +813,9 @@ const CodeBlockRenderer: React.FC<{
                   isHighlighted
                     ? 'bg-[#1f193d] border-[#f5b935] text-[#f4f1ea] font-bold'
                     : isComment
-                    ? 'bg-transparent border-transparent text-[#8e84b8] italic opacity-75'
-                    : 'bg-transparent border-transparent text-[#d9d2f0]'
-                } ${dimmed ? 'opacity-40' : ''}`}
+                    ? 'bg-transparent border-transparent text-[#a8b3cf] italic'
+                    : 'bg-transparent border-transparent text-[#e2dff0]'
+                } ${dimmed ? 'opacity-45' : ''}`}
               >
                 <span className="w-6 text-right text-[#f5b935] select-none shrink-0 tabular-nums">
                   {isHighlighted ? `▶${lineNum}` : lineNum}
@@ -829,11 +835,14 @@ const CodeBlockRenderer: React.FC<{
   );
 };
 
-export const LessonVisualRenderer: React.FC<LessonVisualRendererProps> = ({
+const LessonVisualRendererBase: React.FC<LessonVisualRendererProps> = ({
   visual,
   activeHighlights,
   reduceMotion,
 }) => {
+  const osOrStoreReduced = useReducedMotion();
+  const effectiveReduceMotion = reduceMotion || osOrStoreReduced;
+
   if (!visual || typeof visual !== 'object') return null;
 
   switch (visual.type) {
@@ -842,7 +851,7 @@ export const LessonVisualRenderer: React.FC<LessonVisualRendererProps> = ({
         <DotGridRenderer
           visual={visual as DotGridVisual}
           activeHighlights={activeHighlights}
-          reduceMotion={reduceMotion}
+          reduceMotion={effectiveReduceMotion}
         />
       );
     case 'bars':
@@ -850,7 +859,7 @@ export const LessonVisualRenderer: React.FC<LessonVisualRendererProps> = ({
         <BarsRenderer
           visual={visual as BarsVisual}
           activeHighlights={activeHighlights}
-          reduceMotion={reduceMotion}
+          reduceMotion={effectiveReduceMotion}
         />
       );
     case 'linePlot':
@@ -858,7 +867,7 @@ export const LessonVisualRenderer: React.FC<LessonVisualRendererProps> = ({
         <LinePlotRenderer
           visual={visual as LinePlotVisual}
           activeHighlights={activeHighlights}
-          reduceMotion={reduceMotion}
+          reduceMotion={effectiveReduceMotion}
         />
       );
     case 'matrixGrid':
@@ -866,7 +875,7 @@ export const LessonVisualRenderer: React.FC<LessonVisualRendererProps> = ({
         <MatrixGridRenderer
           visual={visual as MatrixGridVisual}
           activeHighlights={activeHighlights}
-          reduceMotion={reduceMotion}
+          reduceMotion={effectiveReduceMotion}
         />
       );
     case 'codeBlock':
@@ -874,11 +883,46 @@ export const LessonVisualRenderer: React.FC<LessonVisualRendererProps> = ({
         <CodeBlockRenderer
           visual={visual as CodeBlockVisual}
           activeHighlights={activeHighlights}
-          reduceMotion={reduceMotion}
+          reduceMotion={effectiveReduceMotion}
         />
       );
+    case 'interactiveLab': {
+      const labVisual = visual as InteractiveLabVisual;
+      return (
+        <div
+          data-testid={`lesson-visual-interactiveLab-${labVisual.labId}`}
+          className="bg-[#0d0a1a] border-2 border-[#3ac5eb] p-2 sm:p-3 space-y-2"
+        >
+          {labVisual.title && (
+            <div className="font-pixel text-[10px] text-[#3ac5eb] border-b border-[#2b2352] pb-1.5">
+              ⚗ PRATINJAU INTERAKTIF · {labVisual.title}
+            </div>
+          )}
+          <React.Suspense
+            fallback={
+              <div
+                role="status"
+                className="bg-[#120d26] border border-[#5c4e99] p-4 text-center font-pixel text-[10px] text-[#3ac5eb]"
+              >
+                ⏳ Memuat lab interaktif...
+              </div>
+            }
+          >
+            <LazyMiniLabRenderer
+              labId={labVisual.labId}
+              title={labVisual.title}
+              config={labVisual.config}
+              reduceMotion={effectiveReduceMotion}
+            />
+          </React.Suspense>
+        </div>
+      );
+    }
     default:
       // Unknown visual types must be ignored safely
       return null;
   }
 };
+
+export const LessonVisualRenderer = React.memo(LessonVisualRendererBase);
+LessonVisualRenderer.displayName = 'LessonVisualRenderer';

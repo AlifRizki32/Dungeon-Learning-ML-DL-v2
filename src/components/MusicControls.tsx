@@ -1,9 +1,13 @@
 import React from 'react';
 import { useGameStore } from '../store/useGameStore';
-import { musicManager } from '../audio/musicManager';
-import { MUSIC_THEME_LIST } from '../audio/musicTracks';
+import {
+  MUSIC_THEME_META_LIST,
+  musicManager,
+  previewMusicTrack,
+  stopMusicPreview,
+} from '../audio/musicManager';
 import { useMusicSnapshot } from '../hooks/useBackgroundMusic';
-import { useSound } from '../hooks/useSound.js';
+import { useSound } from '../hooks/useSound';
 
 /**
  * Pixel-art 8-bit musical note SVG icon matching the existing RPG aesthetic.
@@ -79,7 +83,10 @@ export const MusicHudIndicator: React.FC<MusicHudIndicatorProps> = ({
   const { playClick } = useSound();
 
   const handleToggle = () => {
-    musicManager.notifyUserInteraction();
+    const willEnable = !musicEnabled;
+    if (willEnable) {
+      musicManager.notifyUserInteraction(true);
+    }
     playClick();
     toggleMusic();
   };
@@ -105,7 +112,7 @@ export const MusicHudIndicator: React.FC<MusicHudIndicatorProps> = ({
         className={`pixel-btn px-2.5 py-1.5 font-vt text-base sm:text-lg whitespace-nowrap gap-1.5 ${
           musicEnabled
             ? 'bg-[#21163e] text-[#f5b935] border-[#f5b935]'
-            : 'bg-[#16112b] text-[#b3aad1]'
+            : 'bg-[#16112b] text-[#c7bfe3]'
         }`}
       >
         <PixelMusicNoteIcon size={14} active={musicEnabled} />
@@ -124,7 +131,7 @@ export const MusicHudIndicator: React.FC<MusicHudIndicatorProps> = ({
 };
 
 /**
- * Full Music & SFX volume/toggle controls for SettingsPage.tsx.
+ * Full Music & SFX volume/toggle controls + clickable 7-track preview cards for SettingsPage.tsx.
  */
 export const MusicSettingsPanel: React.FC = () => {
   const musicEnabled = useGameStore((s) => s.musicEnabled ?? false);
@@ -151,20 +158,22 @@ export const MusicSettingsPanel: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <PixelMusicNoteIcon size={15} active={musicEnabled} />
+              <PixelMusicNoteIcon size={15} active={musicEnabled || Boolean(snapshot.previewThemeId)} />
               <span className="font-pixel text-xs text-[#f4f1ea]">
                 MUSIK LATAR CHIPTUNE DINAMIS (BGM)
               </span>
               <span
                 data-testid="settings-active-theme-badge"
-                className="font-pixel text-[9px] px-2 py-0.5 bg-[#0d0a1a] border border-[#3ac5eb] text-[#3ac5eb]"
+                className="font-pixel text-[10px] px-2 py-0.5 bg-[#0d0a1a] border border-[#3ac5eb] text-[#3ac5eb]"
               >
-                ♪ {snapshot.currentTrack.titleId}
+                {snapshot.previewThemeId ? '▶ Pratinjau: ' : '♪ '}
+                {snapshot.currentTrack.titleId}
               </span>
             </div>
-            <p className="font-vt text-xl text-[#b3aad1] mt-1">
-              Soundtrack RPG chiptune orisinal yang berganti otomatis mengikuti Layar Judul,
-              Eksplorasi Dungeon (L1–L4), Aula Guild (L5), Pertarungan Boss, dan Menara Master (L6).
+            <p className="font-vt text-xl text-[#c7bfe3] mt-1">
+              7 komposisi chiptune 16-bar orisinal (A–B–A&apos;–C) yang berganti otomatis mengikuti
+              Layar Judul, Dungeon, Fokus Camp/Baca Materi, Aula Guild, Boss, Kemenangan Boss, dan
+              Menara Master — otomatis jeda saat kamu berpindah tab browser.
             </p>
           </div>
           <button
@@ -174,14 +183,16 @@ export const MusicSettingsPanel: React.FC = () => {
             aria-checked={musicEnabled}
             aria-label="Aktifkan atau matikan musik latar chiptune"
             onClick={() => {
-              musicManager.notifyUserInteraction();
+              if (!musicEnabled) {
+                musicManager.notifyUserInteraction(true);
+              }
               playClick();
               toggleMusic();
             }}
             className={`pixel-btn px-4 py-2 font-pixel text-xs whitespace-nowrap ${
               musicEnabled
                 ? 'bg-[#38d864] text-[#0d0a1a]'
-                : 'bg-[#16112b] text-[#b3aad1]'
+                : 'bg-[#16112b] text-[#c7bfe3]'
             }`}
           >
             {musicEnabled ? 'AKTIF (ON)' : 'MATI (OFF)'}
@@ -214,7 +225,9 @@ export const MusicSettingsPanel: React.FC = () => {
               step={0.05}
               value={musicVolume}
               onChange={(e) => {
-                musicManager.notifyUserInteraction();
+                if (musicEnabled || snapshot.previewThemeId) {
+                  musicManager.notifyUserInteraction(true);
+                }
                 setMusicVolume(parseFloat(e.target.value));
               }}
               className="flex-1 accent-[#f5b935] cursor-pointer"
@@ -222,48 +235,84 @@ export const MusicSettingsPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                musicManager.notifyUserInteraction();
                 playClick();
                 setMusicVolume(0.35);
               }}
-              className="pixel-btn px-3 py-1 bg-[#16112b] text-[#b3aad1] font-pixel text-[9px]"
+              className="pixel-btn px-3 py-1 bg-[#16112b] text-[#c7bfe3] font-pixel text-[10px]"
             >
               Default (35%)
             </button>
           </div>
         </div>
 
-        {/* Active & Available Dynamic Themes List */}
+        {/* Active & Available Dynamic Themes List (Clickable Track Previews) */}
         <div className="pt-2 border-t border-[#2b2352]">
-          <div className="font-pixel text-[9px] text-[#b3aad1] mb-2">
-            DAFTAR 5 TEMA MUSIK DINAMIS (OTOMATIS MENGIKUTI LOKASI &amp; BOSS):
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="font-pixel text-[10px] text-[#c7bfe3]">
+              DAFTAR 7 TEMA MUSIK 16-BAR (KLIK KARTU UNTUK PRATINJAU):
+            </div>
+            {snapshot.previewThemeId && (
+              <button
+                type="button"
+                data-testid="stop-music-preview-btn"
+                onClick={() => {
+                  playClick();
+                  stopMusicPreview();
+                }}
+                className="pixel-btn px-2.5 py-1 bg-[#291324] text-[#f5b935] border-[#f5b935] font-pixel text-[10px]"
+              >
+                ■ Hentikan Pratinjau
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {MUSIC_THEME_LIST.map((track) => {
+            {MUSIC_THEME_META_LIST.map((track) => {
+              const isPreviewing = snapshot.previewThemeId === track.id;
               const isCurrent = snapshot.currentThemeId === track.id;
               return (
-                <div
+                <button
                   key={track.id}
+                  type="button"
                   data-testid={`music-theme-card-${track.id}`}
-                  className={`p-2 border text-left ${
-                    isCurrent
+                  aria-pressed={isPreviewing}
+                  aria-label={
+                    isPreviewing
+                      ? `Hentikan pratinjau ${track.titleId}`
+                      : `Putar pratinjau ${track.titleId}`
+                  }
+                  onClick={() => {
+                    previewMusicTrack(track.id);
+                  }}
+                  className={`p-2.5 border text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#f5b935] ${
+                    isPreviewing
+                      ? 'bg-[#1a2c24] border-[#38d864] text-[#f4f1ea]'
+                      : isCurrent
                       ? 'bg-[#1c1438] border-[#f5b935] text-[#f4f1ea]'
-                      : 'bg-[#0d0a1a] border-[#3a306e] text-[#b3aad1]'
+                      : 'bg-[#0d0a1a] border-[#3a306e] text-[#c7bfe3] hover:border-[#7b6fa6] hover:bg-[#16112b]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="font-pixel text-[9px] text-[#f5b935] truncate">
-                      {isCurrent ? '▶ ' : '♪ '}
+                    <span
+                      className={`font-pixel text-[10px] truncate ${
+                        isPreviewing ? 'text-[#38d864]' : 'text-[#f5b935]'
+                      }`}
+                    >
+                      {isPreviewing ? '■ ' : isCurrent ? '▶ ' : '♪ '}
                       {track.titleId}
                     </span>
                     <span className="font-vt text-sm text-[#3ac5eb] tabular-nums shrink-0">
                       {track.bpm} BPM
                     </span>
                   </div>
-                  <div className="font-vt text-base text-[#b3aad1] leading-tight mt-0.5">
+                  <div className="font-vt text-base text-[#c7bfe3] leading-tight mt-0.5">
                     {track.subtitleId}
                   </div>
-                </div>
+                  <div className="font-vt text-sm text-[#9c91c4] mt-1">
+                    {isPreviewing
+                      ? 'Sedang diputar · klik untuk stop'
+                      : '16 bar · klik untuk pratinjau'}
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -289,7 +338,7 @@ export const MusicSettingsPanel: React.FC = () => {
             {sfxVolumePercent}% {soundEnabled ? '(SFX ON)' : '(SFX OFF)'}
           </span>
         </div>
-        <p className="font-vt text-xl text-[#b3aad1]">
+        <p className="font-vt text-xl text-[#c7bfe3]">
           Mengatur keras-lembutnya efek suara tombol, serangan, rapalan mantra, dan level up secara
           terpisah dari volume musik latar.
         </p>
@@ -311,7 +360,7 @@ export const MusicSettingsPanel: React.FC = () => {
               playClick();
               setSfxVolume(0.75);
             }}
-            className="pixel-btn px-3 py-1 bg-[#16112b] text-[#b3aad1] font-pixel text-[9px]"
+            className="pixel-btn px-3 py-1 bg-[#16112b] text-[#c7bfe3] font-pixel text-[10px]"
           >
             Default (75%)
           </button>

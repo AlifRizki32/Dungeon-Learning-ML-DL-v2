@@ -1,57 +1,77 @@
 import { create } from 'zustand';
-import { persist, StateStorage, createJSONStorage } from 'zustand/middleware';
-import { FLOORS, TOWER_FLOOR } from '../data/roadmap.js';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import type { StateStorage } from 'zustand/middleware';
+import {
+  ALL_FLOORS_WITH_DLC,
+  DLC_FLOOR,
+  FLOORS,
+  normalizeTowerQuestId,
+} from '../data/roadmap';
 import {
   BOSS_XP,
   TOWER_QUEST_XP,
   calculateLevelFromXP,
   calculateRoomXP,
-  computeNextStreak,
+  computeNextStreakWithShield,
+  diffCalendarDays,
   getTitleForLevel,
+  isBossUnlocked,
   isFloorUnlocked,
   isRoomUnlocked,
 } from '../game/formulas';
 import {
   DEFAULT_WEEKLY_TARGET_HOURS,
-  StudySession,
+  MAX_STUDY_SESSION_MINUTES,
+  MAX_STUDY_SESSION_NOTE_LEN,
+  MAX_WEEKLY_TARGET_HOURS,
+  MIN_WEEKLY_TARGET_HOURS,
   WEEKLY_BONUS_XP,
   getLocalDateKey,
   getWeekStartDateKey,
   isValidFloorNodeId,
+  sanitizePersistedState,
   validateAndParseSaveJSON,
 } from '../game/campTracker';
+import type { StudySession } from '../game/campTracker';
 import {
-  BossProgressState,
   DOJO_CORRECT_XP,
   DOJO_DAILY_XP_CAP,
   ECHO_BONUS_XP,
-  FLOOR6_CONTENT,
   INITIAL_BOSS_POTIONS,
-  QuestionStat,
   calculateQuestionWeight,
   calculateRoomCritBonusXP,
   canCompleteTowerQuest,
   canTickTowerStep,
+  getActiveRelicEffects,
+  getAvatarPerk,
+  getFloor6Content,
   getInitialBossPotions,
-  getTotalBossPhases,
+  getNextBossVariantIndex,
   getTopicContent,
+  getTotalBossPhases,
   getTowerQuestById,
   getTowerRelicId,
-  getNextBossVariantIndex,
+  normalizeAvatarId,
   recoverBossAfterFaint,
   updateQuestionStat,
 } from '../game/spellbookEngine';
+import type { BossProgressState, QuestionStat } from '../game/spellbookEngine';
 import {
   DEFAULT_INTERVAL_SCALE,
+  clampIntervalScale,
+  getLessonChunkById,
+  scheduleReviewItem,
+} from '../game/lessonEngine';
+import type {
   LessonChunkProgress,
   LessonReviewItem,
   ReviewQueueEntry,
   ReviewRating,
-  clampIntervalScale,
-  getLessonChunkById,
-  getLessonChunksForTopic,
-  scheduleReviewItem,
 } from '../game/lessonEngine';
+import { ensureFloorContentLoaded, ensureFloorLoaded } from '../game/contentLoader';
+import type { PerformanceMode } from '../hooks/usePerformanceMode';
+
+export type { PerformanceMode };
 
 export type ScreenView =
   | 'title'
@@ -63,6 +83,68 @@ export type ScreenView =
   | 'inventory'
   | 'tower'
   | 'settings';
+
+export type ReadingFontPreference = 'comfortable' | 'pixel';
+
+export type DailyQuestId = 'chunk' | 'review' | 'battle';
+
+export interface DailyQuestState {
+  date: string;
+  chunkDone: boolean;
+  reviewCount: number;
+  battleDone: boolean;
+  claimedIds: DailyQuestId[];
+}
+
+export interface DailyQuestDisplayItem {
+  id: DailyQuestId;
+  title: string;
+  progress: number;
+  target: number;
+  completed: boolean;
+  claimed: boolean;
+  xpReward: number;
+}
+
+export interface ReviewDailyXPState {
+  date: string;
+  xp: number;
+  cardsReviewed: number;
+  potionProgress: number; // 0..9 due cards toward next +1 reviewMemoryPotion
+}
+
+export interface StreakShieldState {
+  lastUsedWeek: string | null; // Monday YYYY-MM-DD when shield was consumed
+}
+
+export interface PomodoroState {
+  status: 'idle' | 'running' | 'paused';
+  mode: 'focus' | 'break';
+  topicId: string;
+  targetMinutes: number;
+  startedAt: number | null;
+  elapsedSeconds: number;
+}
+
+export interface PracticeAttemptOutcome {
+  isCorrect: boolean;
+  revealedAfterTwoTries?: boolean;
+  totalPracticeIds?: string[];
+}
+
+export interface ReviewAttemptResult extends ReviewQueueEntry {
+  intervalDays: number;
+  wasDue: boolean;
+  xpAwarded: number;
+  dailyReviewXP: number;
+  dailyReviewXPCap: number;
+  cardsReviewedToday: number;
+  potionRefilled: boolean;
+  reviewMemoryPotions: number;
+  dailyQuestBonusXP: number;
+  leveledUp: boolean;
+  newLevel: number;
+}
 
 export interface LevelUpInfo {
   isOpen: boolean;
@@ -77,6 +159,66 @@ export interface LogSessionInput {
   date: string;
   note?: string;
   source?: 'manual' | 'pomodoro';
+}
+
+export const REVIEW_CARD_BASE_XP = 3;
+export const REVIEW_DAILY_XP_CAP = 30;
+export const REVIEW_CARDS_PER_POTION = 10;
+export const MAX_REVIEW_MEMORY_POTIONS = 5;
+export const DAILY_QUEST_REWARD_XP = 15;
+export const DAILY_QUEST_REVIEW_TARGET = 5;
+
+export function getPomodoroElapsedSeconds(
+  pomodoro: PomodoroState,
+  nowMs: number = Date.now()
+): number {
+  const base = Math.max(0, Math.floor(pomodoro.elapsedSeconds || 0));
+  if (pomodoro.status === 'running' && typeof pomodoro.startedAt === 'number') {
+    const runningDelta = Math.max(0, Math.floor((nowMs - pomodoro.startedAt) / 1000));
+    return base + runningDelta;
+  }
+  return base;
+}
+
+export function getDailyQuestSummary(
+  dailyQuests: DailyQuestState,
+  todayKey: string = getLocalDateKey()
+): DailyQuestDisplayItem[] {
+  const isToday = dailyQuests?.date === todayKey;
+  const chunkDone = isToday ? Boolean(dailyQuests.chunkDone) : false;
+  const reviewCount = isToday ? Math.max(0, dailyQuests.reviewCount || 0) : 0;
+  const battleDone = isToday ? Boolean(dailyQuests.battleDone) : false;
+  const claimedSet = new Set<DailyQuestId>(isToday ? dailyQuests.claimedIds || [] : []);
+
+  return [
+    {
+      id: 'chunk',
+      title: 'Selesaikan 1 Chunk Pelajaran',
+      progress: chunkDone ? 1 : 0,
+      target: 1,
+      completed: chunkDone,
+      claimed: claimedSet.has('chunk'),
+      xpReward: DAILY_QUEST_REWARD_XP,
+    },
+    {
+      id: 'review',
+      title: 'Ulas 5 Kartu Ulasan Harian',
+      progress: Math.min(DAILY_QUEST_REVIEW_TARGET, reviewCount),
+      target: DAILY_QUEST_REVIEW_TARGET,
+      completed: reviewCount >= DAILY_QUEST_REVIEW_TARGET,
+      claimed: claimedSet.has('review'),
+      xpReward: DAILY_QUEST_REWARD_XP,
+    },
+    {
+      id: 'battle',
+      title: 'Selesaikan 1 Pertarungan / Bos / Dojo',
+      progress: battleDone ? 1 : 0,
+      target: 1,
+      completed: battleDone,
+      claimed: claimedSet.has('battle'),
+      xpReward: DAILY_QUEST_REWARD_XP,
+    },
+  ];
 }
 
 export interface GameState {
@@ -105,6 +247,11 @@ export interface GameState {
   questionStats: Record<string, QuestionStat>;
   bossProgress: Record<number, BossProgressState>;
   dojoDailyXP: { date: string; xp: number };
+  reviewDailyXP: ReviewDailyXPState;
+  reviewMemoryPotions: number;
+  dailyQuests: DailyQuestState;
+  streakShield: StreakShieldState;
+  pomodoro: PomodoroState;
   evidenceNotes: Record<string | number, string>;
   studySessions: StudySession[];
   weeklyTargetHours: number;
@@ -116,6 +263,10 @@ export interface GameState {
   musicEnabled: boolean;
   musicVolume: number;
   reduceMotion: boolean;
+  performanceMode: PerformanceMode;
+  readingFont: ReadingFontPreference;
+  crtScanlines: boolean;
+  unlockedDlcPreview: boolean;
   lessonProgress: Record<string, LessonChunkProgress>;
   summaries: Record<string, string>;
   taskDone: Record<string, boolean>;
@@ -131,9 +282,11 @@ export interface GameState {
   selectedBossFloorId: number | null;
   levelUpModal: LevelUpInfo | null;
   newlyUnlockedIds: string[];
+  storageNotice: string | null;
 
   // Actions
   startAdventure: (name: string, avatarId: string) => void;
+  updateProfile: (name: string, avatarId: string) => void;
   continueAdventure: () => void;
   setView: (view: ScreenView) => void;
   selectFloor: (floorId: number) => void;
@@ -187,7 +340,6 @@ export interface GameState {
   };
   setReflectionAnswer: (promptId: string, answer: string) => void;
   issueCertificate: () => string;
-  toggleTowerQuest: (questId: string) => { xpGained: number; leveledUp: boolean; newLevel: number };
   logStudySession: (input: LogSessionInput) => {
     session: StudySession;
     bonusXPAwarded: number;
@@ -200,9 +352,33 @@ export interface GameState {
     leveledUp: boolean;
     newLevel: number;
   };
+  startPomodoro: (options?: {
+    topicId?: string;
+    targetMinutes?: number;
+    mode?: 'focus' | 'break';
+    nowMs?: number;
+  }) => void;
+  pausePomodoro: (nowMs?: number) => void;
+  resetPomodoro: (options?: {
+    mode?: 'focus' | 'break';
+    targetMinutes?: number;
+    topicId?: string;
+  }) => void;
+  completePomodoroSession: (
+    note?: string,
+    nowMs?: number
+  ) => {
+    logged: boolean;
+    minutesLogged: number;
+    session: StudySession | null;
+    bonusXPAwarded: number;
+    leveledUp: boolean;
+    newLevel: number;
+  };
   exportSaveJSON: () => string;
   importSaveJSON: (rawJson: string) => { success: boolean; message: string };
   dismissLevelUpModal: () => void;
+  dismissStorageNotice: () => void;
   clearNewlyUnlocked: () => void;
   toggleSound: () => void;
   setSfxVolume: (volume: number) => void;
@@ -210,11 +386,22 @@ export interface GameState {
   setMusicEnabled: (enabled: boolean) => void;
   setMusicVolume: (volume: number) => void;
   toggleReduceMotion: () => void;
-  recordChunkPracticeAttempt: (chunkId: string, activityId: string, totalPracticeIds?: string[]) => void;
-  completeLessonChunk: (chunkId: string, reviewItems: LessonReviewItem[]) => void;
+  setPerformanceMode: (mode: PerformanceMode) => void;
+  setReadingFont: (font: ReadingFontPreference) => void;
+  setCrtScanlines: (enabled: boolean) => void;
+  toggleCrtScanlines: () => void;
+  setUnlockedDlcPreview: (enabled: boolean) => void;
+  recordChunkPracticeAttempt: (
+    chunkId: string,
+    activityId: string,
+    outcome: PracticeAttemptOutcome | string[],
+    totalPracticeIds?: string[]
+  ) => { accepted: boolean; chunkCompleted: boolean };
+  completeLessonChunk: (chunkId: string, reviewItems?: LessonReviewItem[]) => boolean;
   setChunkSummary: (chunkId: string, summary: string) => void;
   toggleChunkRealTaskDone: (chunkId: string, done?: boolean) => void;
-  gradeReviewItem: (itemId: string, rating: ReviewRating) => ReviewQueueEntry;
+  recordReviewAttempt: (itemId: string, rating: ReviewRating, todayKey?: string) => ReviewAttemptResult;
+  gradeReviewItem: (itemId: string, rating: ReviewRating) => ReviewAttemptResult;
   setIntervalScale: (scale: number) => void;
   resetProgress: () => void;
 }
@@ -243,6 +430,28 @@ function createInitialBossProgressMap(): Record<number, BossProgressState> {
     3: createDefaultBossProgressForFloor(3),
     4: createDefaultBossProgressForFloor(4),
     5: createDefaultBossProgressForFloor(5),
+    7: createDefaultBossProgressForFloor(7),
+  };
+}
+
+function createInitialPomodoroState(): PomodoroState {
+  return {
+    status: 'idle',
+    mode: 'focus',
+    topicId: 'topic-1',
+    targetMinutes: 25,
+    startedAt: null,
+    elapsedSeconds: 0,
+  };
+}
+
+function createInitialDailyQuestsState(): DailyQuestState {
+  return {
+    date: '',
+    chunkDone: false,
+    reviewCount: 0,
+    battleDone: false,
+    claimedIds: [],
   };
 }
 
@@ -272,6 +481,11 @@ const INITIAL_PERSISTED_STATE = {
   questionStats: {} as Record<string, QuestionStat>,
   bossProgress: createInitialBossProgressMap(),
   dojoDailyXP: { date: '', xp: 0 },
+  reviewDailyXP: { date: '', xp: 0, cardsReviewed: 0, potionProgress: 0 } as ReviewDailyXPState,
+  reviewMemoryPotions: 0,
+  dailyQuests: createInitialDailyQuestsState(),
+  streakShield: { lastUsedWeek: null } as StreakShieldState,
+  pomodoro: createInitialPomodoroState(),
   evidenceNotes: {} as Record<string | number, string>,
   studySessions: [] as StudySession[],
   weeklyTargetHours: DEFAULT_WEEKLY_TARGET_HOURS,
@@ -283,12 +497,17 @@ const INITIAL_PERSISTED_STATE = {
     3: 'topic-12',
     4: 'topic-18',
     5: 'topic-21',
+    7: 'topic-29',
   } as Record<number, string>,
   soundEnabled: false,
   sfxVolume: 0.75,
   musicEnabled: false,
   musicVolume: 0.35,
   reduceMotion: false,
+  performanceMode: 'auto' as PerformanceMode,
+  readingFont: 'comfortable' as ReadingFontPreference,
+  crtScanlines: false,
+  unlockedDlcPreview: false,
   lessonProgress: {} as Record<string, LessonChunkProgress>,
   summaries: {} as Record<string, string>,
   taskDone: {} as Record<string, boolean>,
@@ -300,7 +519,7 @@ const INITIAL_PERSISTED_STATE = {
 
 function normalizeSingleBossProgress(raw: unknown, floorId: number = 1): BossProgressState {
   const defaultPotions = getInitialBossPotions(floorId);
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return {
       clearedPhases: [],
       potions: defaultPotions,
@@ -308,30 +527,102 @@ function normalizeSingleBossProgress(raw: unknown, floorId: number = 1): BossPro
     };
   }
   const obj = raw as Partial<BossProgressState>;
-  return {
+  const normalized: BossProgressState = {
     clearedPhases: Array.isArray(obj.clearedPhases)
-      ? obj.clearedPhases.filter((x): x is number => typeof x === 'number')
+      ? Array.from(
+          new Set(
+            obj.clearedPhases.filter(
+              (x): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 1 && x <= 20
+            )
+          )
+        )
       : [],
-    potions: typeof obj.potions === 'number' ? obj.potions : defaultPotions,
+    potions:
+      typeof obj.potions === 'number' && Number.isFinite(obj.potions)
+        ? Math.max(0, Math.min(20, Math.floor(obj.potions)))
+        : defaultPotions,
     lastVariantByPhase:
-      obj.lastVariantByPhase && typeof obj.lastVariantByPhase === 'object'
+      obj.lastVariantByPhase && typeof obj.lastVariantByPhase === 'object' && !Array.isArray(obj.lastVariantByPhase)
         ? { ...obj.lastVariantByPhase }
         : {},
   };
+  if (typeof obj.perksApplied === 'boolean') {
+    normalized.perksApplied = obj.perksApplied;
+  }
+  return normalized;
+}
+
+function applyDailyQuestProgress(
+  current: DailyQuestState,
+  event: { type: 'chunk' } | { type: 'review'; delta: number } | { type: 'battle' },
+  todayKey: string
+): { nextDailyQuests: DailyQuestState; questBonusXP: number } {
+  const base: DailyQuestState =
+    current?.date === todayKey
+      ? {
+          date: todayKey,
+          chunkDone: Boolean(current.chunkDone),
+          reviewCount: Math.max(0, current.reviewCount || 0),
+          battleDone: Boolean(current.battleDone),
+          claimedIds: Array.isArray(current.claimedIds) ? [...current.claimedIds] : [],
+        }
+      : {
+          date: todayKey,
+          chunkDone: false,
+          reviewCount: 0,
+          battleDone: false,
+          claimedIds: [],
+        };
+
+  let questBonusXP = 0;
+
+  if (event.type === 'chunk') {
+    base.chunkDone = true;
+    if (!base.claimedIds.includes('chunk')) {
+      base.claimedIds.push('chunk');
+      questBonusXP += DAILY_QUEST_REWARD_XP;
+    }
+  } else if (event.type === 'review') {
+    base.reviewCount += Math.max(0, event.delta);
+    if (base.reviewCount >= DAILY_QUEST_REVIEW_TARGET && !base.claimedIds.includes('review')) {
+      base.claimedIds.push('review');
+      questBonusXP += DAILY_QUEST_REWARD_XP;
+    }
+  } else if (event.type === 'battle') {
+    base.battleDone = true;
+    if (!base.claimedIds.includes('battle')) {
+      base.claimedIds.push('battle');
+      questBonusXP += DAILY_QUEST_REWARD_XP;
+    }
+  }
+
+  return { nextDailyQuests: base, questBonusXP };
+}
+
+function normalizePerformanceMode(raw: unknown): PerformanceMode {
+  if (raw === 'auto' || raw === 'low' || raw === 'high') {
+    return raw;
+  }
+  return INITIAL_PERSISTED_STATE.performanceMode;
 }
 
 /**
- * Lossless migration from v1 or v2 state to v3:
- * - Derives unlocked spells (s1..s17) from completed Floor 1-3 rooms.
- * - Migrates flat v2 bossProgress into floor-keyed bossProgress: { 1: ..., 2: ..., 3: ... }.
+ * Lossless, strictly sanitized migration from v1 or v2 state to v3:
+ * - Routes input through `sanitizePersistedState` (blocks prototype pollution & unallowlisted keys).
+ * - Derives unlocked spells (`s1..s34`) from completed rooms (`topic-1..topic-34`).
+ * - Migrates flat v2 `bossProgress` into floor-keyed `bossProgress` (`1..5` + DLC `7`).
+ * - Normalizes legacy Floor 6 IDs (`master-1..7` & `tower-1..7` -> `m1..m7`).
+ * - Mirrors v2 `evidenceNotes` (`'21'` <-> `'topic-21'`).
  */
 export function migrateStateToV3(rawState: Record<string, unknown>) {
-  const completedRooms = Array.isArray(rawState.completedRooms)
-    ? (rawState.completedRooms.filter((x) => typeof x === 'string') as string[])
+  const safe = sanitizePersistedState(rawState);
+
+  const completedRooms = Array.isArray(safe.completedRooms)
+    ? (safe.completedRooms as string[])
     : [];
 
-  const existingSpells = Array.isArray(rawState.spellsUnlocked)
-    ? (rawState.spellsUnlocked.filter((x) => typeof x === 'string') as string[])
+  const existingSpells = Array.isArray(safe.spellsUnlocked)
+    ? (safe.spellsUnlocked as string[])
     : [];
 
   const derivedSpells = new Set<string>(existingSpells);
@@ -339,33 +630,43 @@ export function migrateStateToV3(rawState: Record<string, unknown>) {
     const topicContent = getTopicContent(roomId);
     if (topicContent) {
       derivedSpells.add(topicContent.spell.id);
+    } else {
+      // Derive spell ID deterministically even if floor JSON hasn't lazy-loaded yet
+      const numMatch = /^topic-(\d+)$/.exec(roomId);
+      if (numMatch) {
+        const num = Number(numMatch[1]);
+        if (num >= 1 && num <= 34) {
+          derivedSpells.add(`s${num}`);
+        }
+      }
     }
   }
 
   const prevBestScores =
-    rawState.bestScoreByTopic && typeof rawState.bestScoreByTopic === 'object'
-      ? (rawState.bestScoreByTopic as Record<string, number>)
-      : rawState.quizBestScores && typeof rawState.quizBestScores === 'object'
-      ? (rawState.quizBestScores as Record<string, number>)
+    safe.bestScoreByTopic && typeof safe.bestScoreByTopic === 'object'
+      ? (safe.bestScoreByTopic as Record<string, number>)
+      : safe.quizBestScores && typeof safe.quizBestScores === 'object'
+      ? (safe.quizBestScores as Record<string, number>)
       : {};
 
-  const rawBoss = rawState.bossProgress;
+  const rawBoss = safe.bossProgress;
   let bossProgressMap: Record<number, BossProgressState>;
 
   if (
     rawBoss &&
     typeof rawBoss === 'object' &&
+    !Array.isArray(rawBoss) &&
     ('clearedPhases' in rawBoss || 'potions' in rawBoss)
   ) {
-    // v2 flat BossProgressState -> move to floor 1 and initialize floors 2, 3, 4 & 5
     bossProgressMap = {
       1: normalizeSingleBossProgress(rawBoss, 1),
       2: normalizeSingleBossProgress(undefined, 2),
       3: normalizeSingleBossProgress(undefined, 3),
       4: normalizeSingleBossProgress(undefined, 4),
       5: normalizeSingleBossProgress(undefined, 5),
+      7: normalizeSingleBossProgress(undefined, 7),
     };
-  } else if (rawBoss && typeof rawBoss === 'object') {
+  } else if (rawBoss && typeof rawBoss === 'object' && !Array.isArray(rawBoss)) {
     const rec = rawBoss as Record<string, unknown>;
     bossProgressMap = {
       1: normalizeSingleBossProgress(rec['1'] ?? rec[1], 1),
@@ -373,63 +674,49 @@ export function migrateStateToV3(rawState: Record<string, unknown>) {
       3: normalizeSingleBossProgress(rec['3'] ?? rec[3], 3),
       4: normalizeSingleBossProgress(rec['4'] ?? rec[4], 4),
       5: normalizeSingleBossProgress(rec['5'] ?? rec[5], 5),
+      7: normalizeSingleBossProgress(rec['7'] ?? rec[7], 7),
     };
   } else {
     bossProgressMap = createInitialBossProgressMap();
   }
 
+  // Mirror v2 evidenceNotes between numeric key ('21') and roadmap key ('topic-21')
   const normalizedNotes: Record<string, string> = {};
-  if (
-    rawState.evidenceNotes &&
-    typeof rawState.evidenceNotes === 'object' &&
-    !Array.isArray(rawState.evidenceNotes)
-  ) {
-    for (const [k, v] of Object.entries(rawState.evidenceNotes as Record<string, unknown>)) {
-      if (typeof v === 'string') {
-        normalizedNotes[String(k)] = v.slice(0, 300);
-      }
+  if (safe.evidenceNotes && typeof safe.evidenceNotes === 'object') {
+    for (const [k, v] of Object.entries(safe.evidenceNotes as Record<string, string>)) {
+      normalizedNotes[k] = v;
     }
-  }
-
-  // Normalize Floor 6 towerSteps
-  const normalizedTowerSteps: Record<string, Record<string, boolean>> = {};
-  if (
-    rawState.towerSteps &&
-    typeof rawState.towerSteps === 'object' &&
-    !Array.isArray(rawState.towerSteps)
-  ) {
-    for (const [qId, stepObj] of Object.entries(rawState.towerSteps as Record<string, unknown>)) {
-      if (stepObj && typeof stepObj === 'object' && !Array.isArray(stepObj)) {
-        normalizedTowerSteps[qId] = {};
-        for (const [sId, val] of Object.entries(stepObj as Record<string, unknown>)) {
-          if (val === true) {
-            normalizedTowerSteps[qId][sId] = true;
-          }
+    for (const [k, v] of Object.entries(safe.evidenceNotes as Record<string, string>)) {
+      if (/^\d+$/.test(k)) {
+        const topicKey = `topic-${k}`;
+        if (!(topicKey in normalizedNotes)) {
+          normalizedNotes[topicKey] = v;
+        }
+      } else if (/^topic-(\d+)$/.test(k)) {
+        const numKey = k.replace('topic-', '');
+        if (!(numKey in normalizedNotes)) {
+          normalizedNotes[numKey] = v;
         }
       }
     }
   }
 
-  // Normalize towerCompleted and completedTowerQuests (also map legacy 'tower-1'..'tower-7' -> 'm1'..'m7')
-  const rawTowerList = [
-    ...(Array.isArray(rawState.towerCompleted) ? rawState.towerCompleted : []),
-    ...(Array.isArray(rawState.completedTowerQuests) ? rawState.completedTowerQuests : []),
-  ];
-  const towerSet = new Set<string>();
-  for (const item of rawTowerList) {
-    if (typeof item !== 'string') continue;
-    const legacyMatch = /^tower-(\d+)$/.exec(item);
-    const qId = legacyMatch ? `m${legacyMatch[1]}` : item;
-    if (FLOOR6_CONTENT.quests.some((q) => q.id === qId)) {
-      towerSet.add(qId);
-    }
-  }
-  const normalizedTowerCompleted = Array.from(towerSet);
+  const normalizedTowerSteps: Record<string, Record<string, boolean>> =
+    safe.towerSteps && typeof safe.towerSteps === 'object'
+      ? { ...(safe.towerSteps as Record<string, Record<string, boolean>>) }
+      : {};
 
-  // Ensure completed quests have all their steps ticked and their relics granted
-  const existingRelics = Array.isArray(rawState.relics)
-    ? (rawState.relics.filter((x) => typeof x === 'string') as string[])
-    : [];
+  // Combine & deduplicate normalized towerCompleted + completedTowerQuests
+  const towerSet = new Set<string>([
+    ...(Array.isArray(safe.towerCompleted) ? (safe.towerCompleted as string[]) : []),
+    ...(Array.isArray(safe.completedTowerQuests) ? (safe.completedTowerQuests as string[]) : []),
+  ]);
+  const floor6Quests = getFloor6Content().quests;
+  const normalizedTowerCompleted = Array.from(towerSet).filter((qId) =>
+    floor6Quests.some((q) => q.id === qId)
+  );
+
+  const existingRelics = Array.isArray(safe.relics) ? (safe.relics as string[]) : [];
   const relicSet = new Set<string>(existingRelics);
 
   for (const qId of normalizedTowerCompleted) {
@@ -443,203 +730,303 @@ export function migrateStateToV3(rawState: Record<string, unknown>) {
     }
   }
 
-  // Normalize reflections
-  const normalizedReflections: Record<string, string> = {};
-  if (
-    rawState.reflections &&
-    typeof rawState.reflections === 'object' &&
-    !Array.isArray(rawState.reflections)
-  ) {
-    for (const [pId, val] of Object.entries(rawState.reflections as Record<string, unknown>)) {
-      if (typeof val === 'string') {
-        normalizedReflections[pId] = val.slice(0, 500);
-      }
-    }
-  }
-
-  const normalizedSpecialization =
-    typeof rawState.specialization === 'string' && rawState.specialization.trim().length > 0
-      ? rawState.specialization.trim()
-      : null;
-
-  const normalizedCertificateIssuedAt =
-    typeof rawState.certificateIssuedAt === 'string' && rawState.certificateIssuedAt.trim().length > 0
-      ? rawState.certificateIssuedAt
-      : null;
-
-  // Normalize Lesson Chunks v3 fields
-  const normalizedLessonProgress: Record<string, LessonChunkProgress> = {};
-  if (
-    rawState.lessonProgress &&
-    typeof rawState.lessonProgress === 'object' &&
-    !Array.isArray(rawState.lessonProgress)
-  ) {
-    for (const [cId, val] of Object.entries(rawState.lessonProgress as Record<string, unknown>)) {
-      if (val && typeof val === 'object' && !Array.isArray(val)) {
-        const obj = val as Partial<LessonChunkProgress>;
-        normalizedLessonProgress[cId] = {
-          done: Boolean(obj.done),
-          attempts: typeof obj.attempts === 'number' && obj.attempts >= 0 ? obj.attempts : 0,
-          attemptedActivities: Array.isArray(obj.attemptedActivities)
-            ? obj.attemptedActivities.filter((x): x is string => typeof x === 'string')
-            : [],
-        };
-      }
-    }
-  }
-
-  const normalizedSummaries: Record<string, string> = {};
-  if (
-    rawState.summaries &&
-    typeof rawState.summaries === 'object' &&
-    !Array.isArray(rawState.summaries)
-  ) {
-    for (const [cId, val] of Object.entries(rawState.summaries as Record<string, unknown>)) {
-      if (typeof val === 'string') {
-        normalizedSummaries[cId] = val.slice(0, 400);
-      }
-    }
-  }
-
-  const normalizedTaskDone: Record<string, boolean> = {};
-  if (
-    rawState.taskDone &&
-    typeof rawState.taskDone === 'object' &&
-    !Array.isArray(rawState.taskDone)
-  ) {
-    for (const [cId, val] of Object.entries(rawState.taskDone as Record<string, unknown>)) {
-      if (typeof val === 'boolean') {
-        normalizedTaskDone[cId] = val;
-      }
-    }
-  }
-
-  const normalizedReviewQueue: Record<string, ReviewQueueEntry> = {};
-  if (
-    rawState.reviewQueue &&
-    typeof rawState.reviewQueue === 'object' &&
-    !Array.isArray(rawState.reviewQueue)
-  ) {
-    for (const [itemId, val] of Object.entries(rawState.reviewQueue as Record<string, unknown>)) {
-      if (val && typeof val === 'object' && !Array.isArray(val)) {
-        const obj = val as Partial<ReviewQueueEntry>;
-        if (
-          typeof obj.box === 'number' &&
-          Number.isFinite(obj.box) &&
-          typeof obj.due === 'string' &&
-          /^\d{4}-\d{2}-\d{2}$/.test(obj.due.trim())
-        ) {
-          normalizedReviewQueue[itemId] = {
-            box: Math.max(0, Math.min(4, Math.floor(obj.box))),
-            due: obj.due.trim(),
-          };
-        }
-      }
-    }
-  }
-
-  const normalizedActiveFloorId =
-    typeof rawState.activeFloorId === 'number' &&
-    Number.isInteger(rawState.activeFloorId) &&
-    rawState.activeFloorId >= 1 &&
-    rawState.activeFloorId <= 6
-      ? rawState.activeFloorId
-      : INITIAL_PERSISTED_STATE.activeFloorId;
-
   const normalizedActiveNodeByFloor: Record<number, string> = {
     ...INITIAL_PERSISTED_STATE.activeNodeByFloor,
   };
-  if (
-    rawState.activeNodeByFloor &&
-    typeof rawState.activeNodeByFloor === 'object' &&
-    !Array.isArray(rawState.activeNodeByFloor)
-  ) {
+  if (safe.activeNodeByFloor && typeof safe.activeNodeByFloor === 'object') {
     for (const [fKey, nodeVal] of Object.entries(
-      rawState.activeNodeByFloor as Record<string, unknown>
+      safe.activeNodeByFloor as Record<string, string>
     )) {
       const floorNum = Number(fKey);
-      if (
-        Number.isInteger(floorNum) &&
-        floorNum >= 1 &&
-        floorNum <= 5 &&
-        isValidFloorNodeId(floorNum, nodeVal)
-      ) {
+      if (isValidFloorNodeId(floorNum, nodeVal)) {
         normalizedActiveNodeByFloor[floorNum] = nodeVal;
       }
     }
   }
 
   const rawSettings =
-    rawState.settings && typeof rawState.settings === 'object'
-      ? (rawState.settings as { intervalScale?: unknown })
+    safe.settings && typeof safe.settings === 'object'
+      ? (safe.settings as { intervalScale?: number })
       : {};
-  const normalizedIntervalScale = clampIntervalScale(
-    typeof rawSettings.intervalScale === 'number'
-      ? rawSettings.intervalScale
-      : DEFAULT_INTERVAL_SCALE
-  );
-
-  const normalizedMusicEnabled =
-    typeof rawState.musicEnabled === 'boolean' ? rawState.musicEnabled : false;
-  const normalizedMusicVolume =
-    typeof rawState.musicVolume === 'number' && !Number.isNaN(rawState.musicVolume)
-      ? Math.max(0, Math.min(1, Number(rawState.musicVolume.toFixed(2))))
-      : 0.35;
-  const normalizedSfxVolume =
-    typeof rawState.sfxVolume === 'number' && !Number.isNaN(rawState.sfxVolume)
-      ? Math.max(0, Math.min(1, Number(rawState.sfxVolume.toFixed(2))))
-      : 0.75;
 
   return {
-    ...INITIAL_PERSISTED_STATE,
-    ...rawState,
+    version: CURRENT_VERSION,
+    hasStarted:
+      typeof safe.hasStarted === 'boolean' ? safe.hasStarted : INITIAL_PERSISTED_STATE.hasStarted,
+    playerName:
+      typeof safe.playerName === 'string' ? safe.playerName : INITIAL_PERSISTED_STATE.playerName,
+    avatarId:
+      typeof safe.avatarId === 'string'
+        ? normalizeAvatarId(safe.avatarId)
+        : INITIAL_PERSISTED_STATE.avatarId,
+    xp: typeof safe.xp === 'number' ? safe.xp : INITIAL_PERSISTED_STATE.xp,
+    streak: typeof safe.streak === 'number' ? safe.streak : INITIAL_PERSISTED_STATE.streak,
+    lastActiveDate:
+      safe.lastActiveDate !== undefined
+        ? (safe.lastActiveDate as string | null)
+        : INITIAL_PERSISTED_STATE.lastActiveDate,
     completedRooms,
-    spellsUnlocked: Array.from(derivedSpells),
-    relics: Array.from(relicSet),
+    defeatedBosses: Array.isArray(safe.defeatedBosses) ? (safe.defeatedBosses as string[]) : [],
     completedTowerQuests: normalizedTowerCompleted,
-    towerCompleted: normalizedTowerCompleted,
     towerSteps: normalizedTowerSteps,
-    reflections: normalizedReflections,
-    specialization: normalizedSpecialization,
-    certificateIssuedAt: normalizedCertificateIssuedAt,
+    towerCompleted: normalizedTowerCompleted,
+    reflections:
+      safe.reflections && typeof safe.reflections === 'object'
+        ? { ...(safe.reflections as Record<string, string>) }
+        : {},
+    specialization:
+      safe.specialization !== undefined
+        ? (safe.specialization as string | null)
+        : INITIAL_PERSISTED_STATE.specialization,
+    certificateIssuedAt:
+      safe.certificateIssuedAt !== undefined
+        ? (safe.certificateIssuedAt as string | null)
+        : INITIAL_PERSISTED_STATE.certificateIssuedAt,
+    relics: Array.from(relicSet),
+    badges: Array.isArray(safe.badges) ? (safe.badges as string[]) : [],
     quizBestScores: { ...prevBestScores },
     bestScoreByTopic: { ...prevBestScores },
+    quizBonusClaimedRooms: Array.isArray(safe.quizBonusClaimedRooms)
+      ? (safe.quizBonusClaimedRooms as string[])
+      : [],
+    echoBonusClaimedRooms: Array.isArray(safe.echoBonusClaimedRooms)
+      ? (safe.echoBonusClaimedRooms as string[])
+      : [],
+    spellsUnlocked: Array.from(derivedSpells),
     questionStats:
-      rawState.questionStats && typeof rawState.questionStats === 'object'
-        ? (rawState.questionStats as Record<string, QuestionStat>)
+      safe.questionStats && typeof safe.questionStats === 'object'
+        ? { ...(safe.questionStats as Record<string, QuestionStat>) }
         : {},
     bossProgress: bossProgressMap,
+    dojoDailyXP:
+      safe.dojoDailyXP && typeof safe.dojoDailyXP === 'object'
+        ? { ...(safe.dojoDailyXP as { date: string; xp: number }) }
+        : { date: '', xp: 0 },
+    reviewDailyXP:
+      safe.reviewDailyXP && typeof safe.reviewDailyXP === 'object'
+        ? { ...(safe.reviewDailyXP as ReviewDailyXPState) }
+        : { date: '', xp: 0, cardsReviewed: 0, potionProgress: 0 },
+    reviewMemoryPotions:
+      typeof safe.reviewMemoryPotions === 'number' ? safe.reviewMemoryPotions : 0,
+    dailyQuests:
+      safe.dailyQuests && typeof safe.dailyQuests === 'object'
+        ? { ...(safe.dailyQuests as DailyQuestState) }
+        : createInitialDailyQuestsState(),
+    streakShield:
+      safe.streakShield && typeof safe.streakShield === 'object'
+        ? { ...(safe.streakShield as StreakShieldState) }
+        : { lastUsedWeek: null },
+    pomodoro:
+      safe.pomodoro && typeof safe.pomodoro === 'object'
+        ? { ...(safe.pomodoro as PomodoroState) }
+        : createInitialPomodoroState(),
     evidenceNotes: normalizedNotes,
-    activeFloorId: normalizedActiveFloorId,
+    studySessions: Array.isArray(safe.studySessions)
+      ? ([...safe.studySessions] as StudySession[])
+      : [],
+    weeklyTargetHours:
+      typeof safe.weeklyTargetHours === 'number'
+        ? safe.weeklyTargetHours
+        : DEFAULT_WEEKLY_TARGET_HOURS,
+    claimedWeeklyBonusWeeks: Array.isArray(safe.claimedWeeklyBonusWeeks)
+      ? (safe.claimedWeeklyBonusWeeks as string[])
+      : [],
+    activeFloorId:
+      typeof safe.activeFloorId === 'number'
+        ? safe.activeFloorId
+        : INITIAL_PERSISTED_STATE.activeFloorId,
     activeNodeByFloor: normalizedActiveNodeByFloor,
-    lessonProgress: normalizedLessonProgress,
-    summaries: normalizedSummaries,
-    taskDone: normalizedTaskDone,
-    reviewQueue: normalizedReviewQueue,
+    soundEnabled:
+      typeof safe.soundEnabled === 'boolean'
+        ? safe.soundEnabled
+        : INITIAL_PERSISTED_STATE.soundEnabled,
+    sfxVolume:
+      typeof safe.sfxVolume === 'number' ? safe.sfxVolume : INITIAL_PERSISTED_STATE.sfxVolume,
+    musicEnabled:
+      typeof safe.musicEnabled === 'boolean'
+        ? safe.musicEnabled
+        : INITIAL_PERSISTED_STATE.musicEnabled,
+    musicVolume:
+      typeof safe.musicVolume === 'number' ? safe.musicVolume : INITIAL_PERSISTED_STATE.musicVolume,
+    reduceMotion:
+      typeof safe.reduceMotion === 'boolean'
+        ? safe.reduceMotion
+        : INITIAL_PERSISTED_STATE.reduceMotion,
+    performanceMode: normalizePerformanceMode(safe.performanceMode),
+    readingFont:
+      safe.readingFont === 'pixel' || safe.readingFont === 'comfortable'
+        ? safe.readingFont
+        : INITIAL_PERSISTED_STATE.readingFont,
+    crtScanlines:
+      typeof safe.crtScanlines === 'boolean'
+        ? safe.crtScanlines
+        : INITIAL_PERSISTED_STATE.crtScanlines,
+    unlockedDlcPreview:
+      typeof safe.unlockedDlcPreview === 'boolean'
+        ? safe.unlockedDlcPreview
+        : INITIAL_PERSISTED_STATE.unlockedDlcPreview,
+    lessonProgress:
+      safe.lessonProgress && typeof safe.lessonProgress === 'object'
+        ? { ...(safe.lessonProgress as Record<string, LessonChunkProgress>) }
+        : {},
+    summaries:
+      safe.summaries && typeof safe.summaries === 'object'
+        ? { ...(safe.summaries as Record<string, string>) }
+        : {},
+    taskDone:
+      safe.taskDone && typeof safe.taskDone === 'object'
+        ? { ...(safe.taskDone as Record<string, boolean>) }
+        : {},
+    reviewQueue:
+      safe.reviewQueue && typeof safe.reviewQueue === 'object'
+        ? { ...(safe.reviewQueue as Record<string, ReviewQueueEntry>) }
+        : {},
     settings: {
-      intervalScale: normalizedIntervalScale,
+      intervalScale: clampIntervalScale(
+        typeof rawSettings.intervalScale === 'number'
+          ? rawSettings.intervalScale
+          : DEFAULT_INTERVAL_SCALE
+      ),
     },
-    musicEnabled: normalizedMusicEnabled,
-    musicVolume: normalizedMusicVolume,
-    sfxVolume: normalizedSfxVolume,
-    version: CURRENT_VERSION,
   };
 }
 
 export const migrateV1ToV2State = migrateStateToV3;
 
+// Tracks storage recovery / quota notices raised during synchronous hydration or writes
+let pendingStorageNotice: string | null = null;
+let storeRef: { setState: (partial: Partial<GameState>) => void } | null = null;
+
+function surfaceStorageNotice(message: string): void {
+  if (pendingStorageNotice === message) return;
+  pendingStorageNotice = message;
+  if (storeRef) {
+    try {
+      storeRef.setState({ storageNotice: message });
+    } catch {
+      // Ignore if called mid-init
+    }
+  }
+}
+
+const STORAGE_WRITE_DEBOUNCE_MS = 250;
+const pendingStorageWrites = new Map<string, string>();
+let pendingStorageTimer: ReturnType<typeof setTimeout> | null = null;
+let attachedFlushWindow: unknown = null;
+let storageDebounceOverrideMs: number | null = null;
+
+function isNodeTestRuntime(): boolean {
+  const maybeProcess = (
+    globalThis as { process?: { versions?: { node?: string } } }
+  ).process;
+  return Boolean(maybeProcess?.versions?.node);
+}
+
+function getEffectiveStorageDebounceMs(): number {
+  if (storageDebounceOverrideMs !== null) {
+    return storageDebounceOverrideMs;
+  }
+  // Automatically bypass debouncing in Node test environments so unit tests remain instant & deterministic
+  if (isNodeTestRuntime()) {
+    return 0;
+  }
+  return STORAGE_WRITE_DEBOUNCE_MS;
+}
+
 /**
- * Safe storage wrapper that catches all read/write/remove errors and
- * falls back gracefully when localStorage is unavailable, empty, or corrupted.
+ * Overrides localStorage write debounce delay for unit tests (`null` restores automatic mode).
+ */
+export function setStorageDebounceMsForTesting(ms: number | null): void {
+  flushPendingStorageWrites();
+  storageDebounceOverrideMs = ms;
+}
+
+function writeToLocalStorageNow(name: string, value: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(name, value);
+  } catch (err) {
+    const errLike = err as { name?: string; code?: number } | null;
+    const isQuota =
+      (typeof DOMException !== 'undefined' &&
+        err instanceof DOMException &&
+        (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014)) ||
+      errLike?.name === 'QuotaExceededError';
+    surfaceStorageNotice(
+      isQuota
+        ? 'Penyimpanan browser penuh (QuotaExceededError). Progres terbaru mungkin tidak tersimpan — silakan ekspor cadangan JSON di Pengaturan.'
+        : 'Gagal menulis ke penyimpanan lokal browser. Silakan ekspor cadangan JSON di Pengaturan agar progres tetap aman.'
+    );
+  }
+}
+
+/**
+ * Synchronously flushes any pending debounced `localStorage` writes.
+ * Automatically invoked on `visibilitychange` (when `document.hidden === true`),
+ * `pagehide`, `beforeunload`, `importSaveJSON`, and `resetProgress`.
+ */
+export function flushPendingStorageWrites(): void {
+  if (pendingStorageTimer !== null) {
+    clearTimeout(pendingStorageTimer);
+    pendingStorageTimer = null;
+  }
+  if (pendingStorageWrites.size === 0) return;
+
+  const entries = Array.from(pendingStorageWrites.entries());
+  pendingStorageWrites.clear();
+  for (const [name, value] of entries) {
+    writeToLocalStorageNow(name, value);
+  }
+}
+
+function attachStorageFlushListeners(): void {
+  if (typeof window === 'undefined' || attachedFlushWindow === window) return;
+  attachedFlushWindow = window;
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        flushPendingStorageWrites();
+      }
+    });
+  }
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', flushPendingStorageWrites);
+    window.addEventListener('beforeunload', flushPendingStorageWrites);
+  }
+}
+
+/**
+ * Safe storage wrapper that catches corrupt saves, rejects `parsed.state === null`,
+ * debounces browser writes (~250ms trailing + lifecycle flush) to avoid eMMC jank on low-end devices,
+ * and surfaces `storageNotice` on corrupt-save recovery or `QuotaExceededError`.
  */
 const safeLocalStorage: StateStorage = {
   getItem: (name: string): string | null => {
     try {
+      if (pendingStorageWrites.has(name)) {
+        flushPendingStorageWrites();
+      }
       if (typeof window === 'undefined' || !window.localStorage) return null;
       const raw = window.localStorage.getItem(name);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || typeof parsed.state !== 'object') {
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        !parsed.state ||
+        typeof parsed.state !== 'object' ||
+        Array.isArray(parsed.state)
+      ) {
+        try {
+          window.localStorage.removeItem(name);
+        } catch {
+          // Ignore remove error
+        }
+        surfaceStorageNotice(
+          'Simpanan lokal tidak valid atau kosong sehingga dipulihkan ke kondisi awal. Jika kamu memiliki file cadangan JSON, silakan impor di Pengaturan.'
+        );
         return null;
       }
       return raw;
@@ -649,18 +1036,38 @@ const safeLocalStorage: StateStorage = {
       } catch {
         // Ignore remove errors
       }
+      surfaceStorageNotice(
+        'Simpanan lokal rusak dan telah dipulihkan otomatis agar aplikasi tetap berjalan. Kamu bisa memulihkan progres dari cadangan JSON di Pengaturan.'
+      );
       return null;
     }
   },
   setItem: (name: string, value: string): void => {
-    try {
-      if (typeof window === 'undefined' || !window.localStorage) return;
-      window.localStorage.setItem(name, value);
-    } catch {
-      // Ignore quota or private browsing storage errors
+    if (typeof window === 'undefined' || !window.localStorage) return;
+
+    const delayMs = getEffectiveStorageDebounceMs();
+    if (delayMs <= 0) {
+      pendingStorageWrites.delete(name);
+      writeToLocalStorageNow(name, value);
+      return;
     }
+
+    attachStorageFlushListeners();
+    pendingStorageWrites.set(name, value);
+    if (pendingStorageTimer !== null) {
+      clearTimeout(pendingStorageTimer);
+    }
+    pendingStorageTimer = setTimeout(() => {
+      pendingStorageTimer = null;
+      flushPendingStorageWrites();
+    }, delayMs);
   },
   removeItem: (name: string): void => {
+    pendingStorageWrites.delete(name);
+    if (pendingStorageWrites.size === 0 && pendingStorageTimer !== null) {
+      clearTimeout(pendingStorageTimer);
+      pendingStorageTimer = null;
+    }
     try {
       if (typeof window === 'undefined' || !window.localStorage) return;
       window.localStorage.removeItem(name);
@@ -681,14 +1088,23 @@ export const useGameStore = create<GameState>()(
       selectedBossFloorId: null,
       levelUpModal: null,
       newlyUnlockedIds: [],
+      storageNotice: pendingStorageNotice,
 
       startAdventure: (name: string, avatarId: string) => {
-        const cleanName = name.trim() || 'Petualang Tensor';
+        const cleanName = name.trim().slice(0, 28) || 'Petualang Tensor';
         set({
           hasStarted: true,
           playerName: cleanName,
-          avatarId: avatarId || 'alchemist',
+          avatarId: normalizeAvatarId(avatarId),
           currentView: 'dungeon',
+        });
+      },
+
+      updateProfile: (name: string, avatarId: string) => {
+        const cleanName = name.trim().slice(0, 28) || 'Petualang Tensor';
+        set({
+          playerName: cleanName,
+          avatarId: normalizeAvatarId(avatarId),
         });
       },
 
@@ -700,6 +1116,9 @@ export const useGameStore = create<GameState>()(
       },
 
       setView: (view: ScreenView) => {
+        if (view === 'tower') {
+          void ensureFloorLoaded(6);
+        }
         set({
           currentView: view,
           selectedTopicId: null,
@@ -711,6 +1130,7 @@ export const useGameStore = create<GameState>()(
       selectFloor: (floorId: number) => {
         const state = get();
         if (floorId === 6) {
+          void ensureFloorLoaded(6);
           set({
             activeFloorId: 6,
             currentView: 'tower',
@@ -720,9 +1140,14 @@ export const useGameStore = create<GameState>()(
           });
           return;
         }
-        if (!isFloorUnlocked(floorId, state.defeatedBosses)) {
+        if (
+          !isFloorUnlocked(floorId, state.defeatedBosses, {
+            freeExploreDlc: state.unlockedDlcPreview,
+          })
+        ) {
           return;
         }
+        void ensureFloorContentLoaded(floorId);
         set({
           activeFloorId: floorId,
           currentView: 'dungeon',
@@ -734,8 +1159,19 @@ export const useGameStore = create<GameState>()(
 
       openRoomBattle: (topicId: string) => {
         const state = get();
-        const floor = FLOORS.find((f) => f.topics.some((t) => t.id === topicId));
-        if (!floor) return;
+        const floor = ALL_FLOORS_WITH_DLC.find((f) => f.topics.some((t) => t.id === topicId));
+        const topic = floor?.topics.find((t) => t.id === topicId);
+        if (!floor || !topic) return;
+
+        if (
+          !isRoomUnlocked(topic, floor.topics, state.completedRooms, state.defeatedBosses, {
+            freeExploreDlc: state.unlockedDlcPreview,
+          })
+        ) {
+          return;
+        }
+
+        void ensureFloorLoaded(floor.id);
         set({
           selectedTopicId: topicId,
           scrollOnlyTopicId: null,
@@ -751,6 +1187,10 @@ export const useGameStore = create<GameState>()(
       },
 
       openScrollViewer: (topicId: string) => {
+        const floor = ALL_FLOORS_WITH_DLC.find((f) => f.topics.some((t) => t.id === topicId));
+        if (floor) {
+          void ensureFloorLoaded(floor.id);
+        }
         set({ scrollOnlyTopicId: topicId });
       },
 
@@ -760,10 +1200,40 @@ export const useGameStore = create<GameState>()(
 
       openBossBattle: (floorId: number) => {
         const state = get();
-        const floor = FLOORS.find((f) => f.id === floorId);
+        const floor = ALL_FLOORS_WITH_DLC.find((f) => f.id === floorId);
         if (!floor) return;
+
+        if (
+          !isBossUnlocked(floorId, floor.topics, state.completedRooms, state.defeatedBosses, {
+            freeExploreDlc: state.unlockedDlcPreview,
+          })
+        ) {
+          return;
+        }
+
+        void ensureFloorContentLoaded(floorId);
+
+        const fp = state.bossProgress[floorId] ?? createDefaultBossProgressForFloor(floorId);
+        let nextBossProgress = state.bossProgress;
+
+        // Grant Avatar + Relic extra Memory Potions once when starting a fresh boss attempt
+        if (fp.clearedPhases.length === 0 && !fp.perksApplied) {
+          const perkBonus = getAvatarPerk(state.avatarId).extraBossPotions;
+          const relicBonus = getActiveRelicEffects(state.relics).extraMemoryPotions;
+          const boostedPotions = getInitialBossPotions(floorId) + perkBonus + relicBonus;
+          nextBossProgress = {
+            ...state.bossProgress,
+            [floorId]: {
+              ...fp,
+              potions: Math.max(fp.potions, boostedPotions),
+              perksApplied: true,
+            },
+          };
+        }
+
         set({
           selectedBossFloorId: floorId,
+          bossProgress: nextBossProgress,
           activeNodeByFloor: {
             ...state.activeNodeByFloor,
             [floorId]: floor.boss.id,
@@ -788,6 +1258,8 @@ export const useGameStore = create<GameState>()(
         } else if (/^topic-(\d+)$/.test(keyStr)) {
           const numPart = keyStr.replace('topic-', '');
           nextNotes[numPart] = safeNote;
+        } else if (/^\d+$/.test(keyStr)) {
+          nextNotes[`topic-${keyStr}`] = safeNote;
         }
         set({
           evidenceNotes: nextNotes,
@@ -797,7 +1269,8 @@ export const useGameStore = create<GameState>()(
       recordQuizAttempt: (topicId: string, scorePercent: number) => {
         const state = get();
         const prevBest = state.bestScoreByTopic[topicId] ?? state.quizBestScores[topicId];
-        const nextBest = prevBest === undefined ? scorePercent : Math.max(prevBest, scorePercent);
+        const clampedScore = Math.max(0, Math.min(100, Math.round(scorePercent)));
+        const nextBest = prevBest === undefined ? clampedScore : Math.max(prevBest, clampedScore);
         set({
           quizBestScores: {
             ...state.quizBestScores,
@@ -838,16 +1311,32 @@ export const useGameStore = create<GameState>()(
           xpAwarded = Math.min(DOJO_CORRECT_XP, DOJO_DAILY_XP_CAP - currentDailyXP);
         }
 
+        const { nextDailyQuests, questBonusXP } = isCorrect
+          ? applyDailyQuestProgress(state.dailyQuests, { type: 'battle' }, todayKey)
+          : { nextDailyQuests: state.dailyQuests, questBonusXP: 0 };
+
         const nextDailyTotal = currentDailyXP + xpAwarded;
+        const totalGain = xpAwarded + questBonusXP;
         const oldLevel = calculateLevelFromXP(state.xp);
-        const newXP = state.xp + xpAwarded;
+        const newXP = state.xp + totalGain;
         const newLevel = calculateLevelFromXP(newXP);
         const leveledUp = newLevel > oldLevel;
 
+        const relicShield = getActiveRelicEffects(state.relics).streakShieldEnabled;
         const nextStreakInfo =
-          xpAwarded > 0
-            ? computeNextStreak(state.streak, state.lastActiveDate)
-            : { streak: state.streak, lastActiveDate: state.lastActiveDate };
+          totalGain > 0
+            ? computeNextStreakWithShield(
+                state.streak,
+                state.lastActiveDate,
+                state.streakShield.lastUsedWeek,
+                relicShield,
+                todayKey
+              )
+            : {
+                streak: state.streak,
+                lastActiveDate: state.lastActiveDate,
+                lastUsedWeek: state.streakShield.lastUsedWeek,
+              };
 
         set({
           questionStats: {
@@ -858,9 +1347,11 @@ export const useGameStore = create<GameState>()(
             date: todayKey,
             xp: nextDailyTotal,
           },
+          dailyQuests: nextDailyQuests,
           xp: newXP,
           streak: nextStreakInfo.streak,
           lastActiveDate: nextStreakInfo.lastActiveDate,
+          streakShield: { lastUsedWeek: nextStreakInfo.lastUsedWeek },
           levelUpModal: leveledUp
             ? {
                 isOpen: true,
@@ -872,7 +1363,7 @@ export const useGameStore = create<GameState>()(
         });
 
         return {
-          xpAwarded,
+          xpAwarded: totalGain,
           dailyTotal: nextDailyTotal,
           newWeight,
           leveledUp,
@@ -887,9 +1378,15 @@ export const useGameStore = create<GameState>()(
         echoCorrect: boolean = false
       ) => {
         const state = get();
-        const floor = FLOORS.find((f) => f.topics.some((t) => t.id === topicId));
+        const floor = ALL_FLOORS_WITH_DLC.find((f) => f.topics.some((t) => t.id === topicId));
         const topic = floor?.topics.find((t) => t.id === topicId);
-        if (!floor || !topic) {
+        if (
+          !floor ||
+          !topic ||
+          !isRoomUnlocked(topic, floor.topics, state.completedRooms, state.defeatedBosses, {
+            freeExploreDlc: state.unlockedDlcPreview,
+          })
+        ) {
           return {
             xpGained: 0,
             baseXPGained: 0,
@@ -908,16 +1405,21 @@ export const useGameStore = create<GameState>()(
         const baseRoomXP = calculateRoomXP(topic.weeks);
         const baseXPGained = alreadyCompleted ? 0 : baseRoomXP;
 
-        // Critical-hit XP bonus: +10% of room XP, applied once per room
         const bonusXPGained =
           correctQuizAnswers > 0
             ? calculateRoomCritBonusXP(baseRoomXP, alreadyClaimedBonus)
             : 0;
 
-        // Echo question bonus: +5 XP, applied once per room
         const echoXPGained = echoCorrect && !alreadyClaimedEcho ? ECHO_BONUS_XP : 0;
 
-        const xpGained = baseXPGained + bonusXPGained + echoXPGained;
+        const todayKey = getLocalDateKey();
+        const { nextDailyQuests, questBonusXP } = applyDailyQuestProgress(
+          state.dailyQuests,
+          { type: 'battle' },
+          todayKey
+        );
+
+        const xpGained = baseXPGained + bonusXPGained + echoXPGained + questBonusXP;
 
         const oldLevel = calculateLevelFromXP(state.xp);
         const newXP = state.xp + xpGained;
@@ -938,9 +1440,8 @@ export const useGameStore = create<GameState>()(
             ? [...state.echoBonusClaimedRooms, topicId]
             : state.echoBonusClaimedRooms;
 
-        // Unlock Spellbook Spell (Floor 1 or Floor 2) if applicable
         const spellbookContent = getTopicContent(topicId);
-        const unlockedSpellId = spellbookContent ? spellbookContent.spell.id : null;
+        const unlockedSpellId = spellbookContent ? spellbookContent.spell.id : `s${topic.number}`;
         const nextSpellsUnlocked =
           unlockedSpellId && !state.spellsUnlocked.includes(unlockedSpellId)
             ? [...state.spellsUnlocked, unlockedSpellId]
@@ -963,20 +1464,22 @@ export const useGameStore = create<GameState>()(
               }
             : state.bestScoreByTopic;
 
-        // Check which rooms/boss on this floor just became unlocked
+        const unlockOpts = { freeExploreDlc: state.unlockedDlcPreview };
         const newlyUnlocked: string[] = [];
         for (const t of floor.topics) {
           const wasUnlocked = isRoomUnlocked(
             t,
             floor.topics,
             state.completedRooms,
-            state.defeatedBosses
+            state.defeatedBosses,
+            unlockOpts
           );
           const nowUnlocked = isRoomUnlocked(
             t,
             floor.topics,
             nextCompletedRooms,
-            state.defeatedBosses
+            state.defeatedBosses,
+            unlockOpts
           );
           if (!wasUnlocked && nowUnlocked) {
             newlyUnlocked.push(t.id);
@@ -988,19 +1491,24 @@ export const useGameStore = create<GameState>()(
           newlyUnlocked.push(floor.boss.id);
         }
 
-        // Check if this topic drops a Guild Quest relic (Floor 5 topics)
         const nextRelics =
           topic.relic && !state.relics.includes(topic.relic.id)
             ? [...state.relics, topic.relic.id]
             : state.relics;
 
-        const nextStreakInfo = computeNextStreak(state.streak, state.lastActiveDate);
+        const relicShield = getActiveRelicEffects(nextRelics).streakShieldEnabled;
+        const nextStreakInfo = computeNextStreakWithShield(
+          state.streak,
+          state.lastActiveDate,
+          state.streakShield.lastUsedWeek,
+          relicShield,
+          todayKey
+        );
 
-        // Move active node pointer to next unlocked uncompleted topic or boss
         const nextTargetTopic = floor.topics.find(
           (t) =>
             !nextCompletedRooms.includes(t.id) &&
-            isRoomUnlocked(t, floor.topics, nextCompletedRooms, state.defeatedBosses)
+            isRoomUnlocked(t, floor.topics, nextCompletedRooms, state.defeatedBosses, unlockOpts)
         );
         const nextNodeId = nextTargetTopic
           ? nextTargetTopic.id
@@ -1017,8 +1525,10 @@ export const useGameStore = create<GameState>()(
           quizBestScores: nextBestScores,
           bestScoreByTopic: nextBestScores,
           relics: nextRelics,
+          dailyQuests: nextDailyQuests,
           streak: nextStreakInfo.streak,
           lastActiveDate: nextStreakInfo.lastActiveDate,
+          streakShield: { lastUsedWeek: nextStreakInfo.lastUsedWeek },
           newlyUnlockedIds: newlyUnlocked,
           activeNodeByFloor: {
             ...state.activeNodeByFloor,
@@ -1048,17 +1558,26 @@ export const useGameStore = create<GameState>()(
       useBossPotion: (floorId: number = 1) => {
         const state = get();
         const fp = state.bossProgress[floorId] ?? createDefaultBossProgressForFloor(floorId);
-        if (fp.potions <= 0) return false;
-        set({
-          bossProgress: {
-            ...state.bossProgress,
-            [floorId]: {
-              ...fp,
-              potions: fp.potions - 1,
+        if (fp.potions > 0) {
+          set({
+            bossProgress: {
+              ...state.bossProgress,
+              [floorId]: {
+                ...fp,
+                potions: fp.potions - 1,
+              },
             },
-          },
-        });
-        return true;
+          });
+          return true;
+        }
+        // Fallback to bonus Memory Potions earned from Daily Review!
+        if (state.reviewMemoryPotions > 0) {
+          set({
+            reviewMemoryPotions: state.reviewMemoryPotions - 1,
+          });
+          return true;
+        }
+        return false;
       },
 
       advanceBossPhaseVariant: (floorId: number, phase: number) => {
@@ -1129,14 +1648,26 @@ export const useGameStore = create<GameState>()(
 
       defeatBoss: (floorId: number) => {
         const state = get();
-        const floor = FLOORS.find((f) => f.id === floorId);
-        if (!floor) {
+        const floor = ALL_FLOORS_WITH_DLC.find((f) => f.id === floorId);
+        if (
+          !floor ||
+          !isBossUnlocked(floorId, floor.topics, state.completedRooms, state.defeatedBosses, {
+            freeExploreDlc: state.unlockedDlcPreview,
+          })
+        ) {
           return { xpGained: 0, leveledUp: false, newLevel: calculateLevelFromXP(state.xp) };
         }
 
         const bossId = floor.boss.id;
         const alreadyDefeated = state.defeatedBosses.includes(bossId);
-        const xpGained = alreadyDefeated ? 0 : BOSS_XP;
+        const todayKey = getLocalDateKey();
+        const { nextDailyQuests, questBonusXP } = applyDailyQuestProgress(
+          state.dailyQuests,
+          { type: 'battle' },
+          todayKey
+        );
+
+        const xpGained = (alreadyDefeated ? 0 : BOSS_XP) + questBonusXP;
         const oldLevel = calculateLevelFromXP(state.xp);
         const newXP = state.xp + xpGained;
         const newLevel = calculateLevelFromXP(newXP);
@@ -1154,28 +1685,38 @@ export const useGameStore = create<GameState>()(
           ? [...state.relics, floor.boss.relic.id]
           : state.relics;
 
-        const nextStreakInfo = computeNextStreak(state.streak, state.lastActiveDate);
+        const relicShield = getActiveRelicEffects(nextRelics).streakShieldEnabled;
+        const nextStreakInfo = computeNextStreakWithShield(
+          state.streak,
+          state.lastActiveDate,
+          state.streakShield.lastUsedWeek,
+          relicShield,
+          todayKey
+        );
         const fp = state.bossProgress[floorId] ?? createDefaultBossProgressForFloor(floorId);
         const totalPhases = getTotalBossPhases(floorId);
         const allPhaseNumbers = Array.from({ length: totalPhases }, (_, idx) => idx + 1);
+
+        const supportsBossProgress = (floorId >= 1 && floorId <= 5) || floorId === DLC_FLOOR.id;
 
         set({
           xp: newXP,
           defeatedBosses: nextDefeatedBosses,
           badges: nextBadges,
           relics: nextRelics,
-          bossProgress:
-            floorId >= 1 && floorId <= 5
-              ? {
-                  ...state.bossProgress,
-                  [floorId]: {
-                    ...fp,
-                    clearedPhases: allPhaseNumbers,
-                  },
-                }
-              : state.bossProgress,
+          dailyQuests: nextDailyQuests,
+          bossProgress: supportsBossProgress
+            ? {
+                ...state.bossProgress,
+                [floorId]: {
+                  ...fp,
+                  clearedPhases: allPhaseNumbers,
+                },
+              }
+            : state.bossProgress,
           streak: nextStreakInfo.streak,
           lastActiveDate: nextStreakInfo.lastActiveDate,
+          streakShield: { lastUsedWeek: nextStreakInfo.lastUsedWeek },
           levelUpModal: leveledUp
             ? {
                 isOpen: true,
@@ -1191,17 +1732,18 @@ export const useGameStore = create<GameState>()(
 
       toggleTowerStep: (questId: string, stepId: string) => {
         const state = get();
-        if (state.towerCompleted.includes(questId)) {
+        const normId = normalizeTowerQuestId(questId) || questId;
+        if (state.towerCompleted.includes(normId)) {
           return false;
         }
-        const quest = getTowerQuestById(questId);
+        const quest = getTowerQuestById(normId);
         if (!quest || !quest.steps.some((s) => s.id === stepId)) {
           return false;
         }
-        const currentQuestSteps = state.towerSteps[questId] || {};
+        const currentQuestSteps = state.towerSteps[normId] || {};
         const isCurrentlyTicked = Boolean(currentQuestSteps[stepId]);
 
-        if (!isCurrentlyTicked && !canTickTowerStep(questId, stepId, state.specialization)) {
+        if (!isCurrentlyTicked && !canTickTowerStep(normId, stepId, state.specialization)) {
           return false;
         }
 
@@ -1215,7 +1757,7 @@ export const useGameStore = create<GameState>()(
         set({
           towerSteps: {
             ...state.towerSteps,
-            [questId]: nextQuestSteps,
+            [normId]: nextQuestSteps,
           },
         });
         return !isCurrentlyTicked;
@@ -1225,10 +1767,9 @@ export const useGameStore = create<GameState>()(
         const state = get();
         const cleanSpec =
           typeof specialization === 'string' && specialization.trim().length > 0
-            ? specialization.trim()
+            ? specialization.trim().slice(0, 120)
             : null;
 
-        // If specialization is cleared while m6 is not yet completed, untick m6s3
         let nextTowerSteps = state.towerSteps;
         if (!cleanSpec && !state.towerCompleted.includes('m6') && state.towerSteps.m6?.m6s3) {
           const m6Steps = { ...state.towerSteps.m6 };
@@ -1247,11 +1788,13 @@ export const useGameStore = create<GameState>()(
 
       completeTowerQuest: (questId: string) => {
         const state = get();
-        const quest = getTowerQuestById(questId);
+        const normId = normalizeTowerQuestId(questId) || questId;
+        const quest = getTowerQuestById(normId);
         if (
+          !isFloorUnlocked(6, state.defeatedBosses) ||
           !quest ||
           !canCompleteTowerQuest(
-            questId,
+            normId,
             state.towerSteps,
             state.towerCompleted,
             state.specialization
@@ -1271,7 +1814,6 @@ export const useGameStore = create<GameState>()(
         const newXP = state.xp + xpGained;
         const newLevel = calculateLevelFromXP(newXP);
         const leveledUp = newLevel > oldLevel;
-        const nextStreakInfo = computeNextStreak(state.streak, state.lastActiveDate);
 
         const relicId = getTowerRelicId(quest.id);
         const nextRelics = state.relics.includes(relicId)
@@ -1282,6 +1824,16 @@ export const useGameStore = create<GameState>()(
           ? state.towerCompleted
           : [...state.towerCompleted, quest.id];
 
+        const todayKey = getLocalDateKey();
+        const relicShield = getActiveRelicEffects(nextRelics).streakShieldEnabled;
+        const nextStreakInfo = computeNextStreakWithShield(
+          state.streak,
+          state.lastActiveDate,
+          state.streakShield.lastUsedWeek,
+          relicShield,
+          todayKey
+        );
+
         set({
           xp: newXP,
           towerCompleted: nextCompleted,
@@ -1289,6 +1841,7 @@ export const useGameStore = create<GameState>()(
           relics: nextRelics,
           streak: nextStreakInfo.streak,
           lastActiveDate: nextStreakInfo.lastActiveDate,
+          streakShield: { lastUsedWeek: nextStreakInfo.lastUsedWeek },
           levelUpModal: leveledUp
             ? {
                 isOpen: true,
@@ -1331,73 +1884,37 @@ export const useGameStore = create<GameState>()(
         return nowIso;
       },
 
-      toggleTowerQuest: (questId: string) => {
-        const state = get();
-        const legacyMatch = /^tower-(\d+)$/.exec(questId);
-        const normalizedId = legacyMatch ? `m${legacyMatch[1]}` : questId;
-        const quest =
-          getTowerQuestById(normalizedId) || TOWER_FLOOR.quests.find((q) => q.id === questId);
-        if (!quest) {
-          return { xpGained: 0, leveledUp: false, newLevel: calculateLevelFromXP(state.xp) };
-        }
-
-        const alreadyDone =
-          state.towerCompleted.includes(normalizedId) ||
-          state.completedTowerQuests.includes(questId);
-        if (alreadyDone) {
-          return { xpGained: 0, leveledUp: false, newLevel: calculateLevelFromXP(state.xp) };
-        }
-
-        const xpGained = TOWER_QUEST_XP;
-        const oldLevel = calculateLevelFromXP(state.xp);
-        const newXP = state.xp + xpGained;
-        const newLevel = calculateLevelFromXP(newXP);
-        const leveledUp = newLevel > oldLevel;
-        const nextStreakInfo = computeNextStreak(state.streak, state.lastActiveDate);
-
-        const nextCompleted = [...state.towerCompleted, normalizedId];
-        const relicId = getTowerRelicId(normalizedId);
-        const nextRelics = state.relics.includes(relicId)
-          ? state.relics
-          : [...state.relics, relicId];
-
-        set({
-          xp: newXP,
-          completedTowerQuests: nextCompleted,
-          towerCompleted: nextCompleted,
-          relics: nextRelics,
-          streak: nextStreakInfo.streak,
-          lastActiveDate: nextStreakInfo.lastActiveDate,
-          levelUpModal: leveledUp
-            ? {
-                isOpen: true,
-                oldLevel,
-                newLevel,
-                newTitle: getTitleForLevel(newLevel),
-              }
-            : state.levelUpModal,
-        });
-
-        return { xpGained, leveledUp, newLevel };
-      },
-
       logStudySession: (input: LogSessionInput) => {
         const state = get();
-        const durationMinutes = Math.max(1, Math.min(1440, Math.round(input.durationMinutes)));
-        const dateKey = input.date || getLocalDateKey();
+        const durationMinutes = Math.max(
+          1,
+          Math.min(MAX_STUDY_SESSION_MINUTES, Math.round(input.durationMinutes))
+        );
+        const todayKey = getLocalDateKey();
+        const dateKey =
+          typeof input.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.date.trim())
+            ? input.date.trim()
+            : todayKey;
 
         const newSession: StudySession = {
           id: `ses-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           topicId: input.topicId || 'topic-1',
           durationMinutes,
           date: dateKey,
-          note: input.note?.trim() || undefined,
+          note: input.note?.trim().slice(0, MAX_STUDY_SESSION_NOTE_LEN) || undefined,
           source: input.source || 'manual',
           createdAt: Date.now(),
         };
 
         const nextSessions = [newSession, ...state.studySessions];
         const sessionWeekKey = getWeekStartDateKey(dateKey);
+        const currentWeekKey = getWeekStartDateKey(todayKey);
+        const dayDiffFromToday = diffCalendarDays(dateKey, todayKey);
+
+        // Anti-exploit: Weekly XP bonus is ONLY eligible when logging within the current ISO week
+        // (and within the last 7 days, never future-dated or backdated to 2020/2099!).
+        const isEligibleForWeeklyBonus =
+          sessionWeekKey === currentWeekKey && dayDiffFromToday >= 0 && dayDiffFromToday <= 6;
 
         const weekMinutes = nextSessions
           .filter((s) => getWeekStartDateKey(s.date) === sessionWeekKey)
@@ -1406,7 +1923,10 @@ export const useGameStore = create<GameState>()(
 
         const alreadyClaimedWeek = state.claimedWeeklyBonusWeeks.includes(sessionWeekKey);
         const meetsWeeklyTarget = weekHours >= state.weeklyTargetHours;
-        const bonusXPAwarded = !alreadyClaimedWeek && meetsWeeklyTarget ? WEEKLY_BONUS_XP : 0;
+        const bonusXPAwarded =
+          isEligibleForWeeklyBonus && !alreadyClaimedWeek && meetsWeeklyTarget
+            ? WEEKLY_BONUS_XP
+            : 0;
 
         const nextClaimedWeeks =
           bonusXPAwarded > 0
@@ -1418,11 +1938,21 @@ export const useGameStore = create<GameState>()(
         const newLevel = calculateLevelFromXP(newXP);
         const leveledUp = newLevel > oldLevel;
 
-        const todayKey = getLocalDateKey();
+        const relicShield = getActiveRelicEffects(state.relics).streakShieldEnabled;
         const nextStreakInfo =
           dateKey === todayKey
-            ? computeNextStreak(state.streak, state.lastActiveDate)
-            : { streak: state.streak, lastActiveDate: state.lastActiveDate };
+            ? computeNextStreakWithShield(
+                state.streak,
+                state.lastActiveDate,
+                state.streakShield.lastUsedWeek,
+                relicShield,
+                todayKey
+              )
+            : {
+                streak: state.streak,
+                lastActiveDate: state.lastActiveDate,
+                lastUsedWeek: state.streakShield.lastUsedWeek,
+              };
 
         set({
           studySessions: nextSessions,
@@ -1430,6 +1960,7 @@ export const useGameStore = create<GameState>()(
           xp: newXP,
           streak: nextStreakInfo.streak,
           lastActiveDate: nextStreakInfo.lastActiveDate,
+          streakShield: { lastUsedWeek: nextStreakInfo.lastUsedWeek },
           levelUpModal: leveledUp
             ? {
                 isOpen: true,
@@ -1451,42 +1982,161 @@ export const useGameStore = create<GameState>()(
 
       setWeeklyTargetHours: (hours: number) => {
         const state = get();
-        const safeHours = Math.max(1, Math.min(60, Math.round(hours * 10) / 10));
-        const currentWeekKey = getWeekStartDateKey(new Date());
-        const currentWeekMinutes = state.studySessions
-          .filter((s) => getWeekStartDateKey(s.date) === currentWeekKey)
-          .reduce((sum, s) => sum + s.durationMinutes, 0);
-        const currentWeekHours = currentWeekMinutes / 60;
-
-        const alreadyClaimed = state.claimedWeeklyBonusWeeks.includes(currentWeekKey);
-        const meetsTarget = currentWeekHours > 0 && currentWeekHours >= safeHours;
-        const bonusXPAwarded = !alreadyClaimed && meetsTarget ? WEEKLY_BONUS_XP : 0;
-
-        const nextClaimedWeeks =
-          bonusXPAwarded > 0
-            ? [...state.claimedWeeklyBonusWeeks, currentWeekKey]
-            : state.claimedWeeklyBonusWeeks;
-
-        const oldLevel = calculateLevelFromXP(state.xp);
-        const newXP = state.xp + bonusXPAwarded;
-        const newLevel = calculateLevelFromXP(newXP);
-        const leveledUp = newLevel > oldLevel;
-
+        const safeHours = Math.max(
+          MIN_WEEKLY_TARGET_HOURS,
+          Math.min(MAX_WEEKLY_TARGET_HOURS, Math.round(hours * 10) / 10)
+        );
+        // Anti-exploit: lowering target hours NEVER triggers retroactive weekly bonus XP!
         set({
           weeklyTargetHours: safeHours,
-          claimedWeeklyBonusWeeks: nextClaimedWeeks,
-          xp: newXP,
-          levelUpModal: leveledUp
-            ? {
-                isOpen: true,
-                oldLevel,
-                newLevel,
-                newTitle: getTitleForLevel(newLevel),
-              }
-            : state.levelUpModal,
+        });
+        return {
+          bonusXPAwarded: 0,
+          leveledUp: false,
+          newLevel: calculateLevelFromXP(state.xp),
+        };
+      },
+
+      startPomodoro: (options) => {
+        const state = get();
+        const nowMs = options?.nowMs ?? Date.now();
+        const current = state.pomodoro;
+        const nextMode = options?.mode ?? current.mode;
+        const defaultTarget = nextMode === 'break' ? 5 : 25;
+        const nextTarget =
+          options?.targetMinutes !== undefined
+            ? Math.max(5, Math.min(60, Math.round(options.targetMinutes)))
+            : current.status === 'idle' && options?.mode && options.mode !== current.mode
+            ? defaultTarget
+            : current.targetMinutes;
+        const nextTopicId = options?.topicId ?? current.topicId;
+
+        if (current.status === 'running') {
+          if (options?.topicId && options.topicId !== current.topicId) {
+            set({
+              pomodoro: {
+                ...current,
+                topicId: nextTopicId,
+              },
+            });
+          }
+          return;
+        }
+
+        if (current.status === 'paused' && (!options?.mode || options.mode === current.mode)) {
+          set({
+            pomodoro: {
+              ...current,
+              status: 'running',
+              topicId: nextTopicId,
+              startedAt: nowMs,
+            },
+          });
+          return;
+        }
+
+        set({
+          pomodoro: {
+            status: 'running',
+            mode: nextMode,
+            topicId: nextTopicId,
+            targetMinutes: nextTarget,
+            startedAt: nowMs,
+            elapsedSeconds: 0,
+          },
+        });
+      },
+
+      pausePomodoro: (nowMs = Date.now()) => {
+        const state = get();
+        const current = state.pomodoro;
+        if (current.status !== 'running') return;
+        const totalElapsed = getPomodoroElapsedSeconds(current, nowMs);
+        set({
+          pomodoro: {
+            ...current,
+            status: 'paused',
+            startedAt: null,
+            elapsedSeconds: totalElapsed,
+          },
+        });
+      },
+
+      resetPomodoro: (options) => {
+        const state = get();
+        const current = state.pomodoro;
+        const nextMode = options?.mode ?? current.mode;
+        const nextTarget =
+          options?.targetMinutes !== undefined
+            ? Math.max(5, Math.min(60, Math.round(options.targetMinutes)))
+            : options?.mode
+            ? nextMode === 'break'
+              ? 5
+              : 25
+            : current.targetMinutes;
+        set({
+          pomodoro: {
+            status: 'idle',
+            mode: nextMode,
+            topicId: options?.topicId ?? current.topicId,
+            targetMinutes: nextTarget,
+            startedAt: null,
+            elapsedSeconds: 0,
+          },
+        });
+      },
+
+      completePomodoroSession: (note?: string, nowMs = Date.now()) => {
+        const state = get();
+        const current = state.pomodoro;
+        const totalElapsedSec = getPomodoroElapsedSeconds(current, nowMs);
+        const actualMinutes = Math.floor(totalElapsedSec / 60);
+        // Never allow logging more than targetMinutes or logging < 1 actual elapsed minute!
+        const minutesLogged = Math.min(current.targetMinutes, actualMinutes);
+
+        const resetTimer = () => {
+          set({
+            pomodoro: {
+              status: 'idle',
+              mode: current.mode,
+              topicId: current.topicId,
+              targetMinutes: current.targetMinutes,
+              startedAt: null,
+              elapsedSeconds: 0,
+            },
+          });
+        };
+
+        if (current.mode === 'break' || minutesLogged < 1) {
+          resetTimer();
+          return {
+            logged: false,
+            minutesLogged: 0,
+            session: null,
+            bonusXPAwarded: 0,
+            leveledUp: false,
+            newLevel: calculateLevelFromXP(state.xp),
+          };
+        }
+
+        const logRes = get().logStudySession({
+          topicId: current.topicId,
+          durationMinutes: minutesLogged,
+          date: getLocalDateKey(new Date(nowMs)),
+          note: note?.trim() || `Fokus Pomodoro (${minutesLogged} menit)`,
+          source: 'pomodoro',
         });
 
-        return { bonusXPAwarded, leveledUp, newLevel };
+        resetTimer();
+
+        return {
+          logged: true,
+          minutesLogged,
+          session: logRes.session,
+          bonusXPAwarded: logRes.bonusXPAwarded,
+          leveledUp: logRes.leveledUp,
+          newLevel: logRes.newLevel,
+        };
       },
 
       exportSaveJSON: () => {
@@ -1520,6 +2170,11 @@ export const useGameStore = create<GameState>()(
             questionStats: s.questionStats,
             bossProgress: s.bossProgress,
             dojoDailyXP: s.dojoDailyXP,
+            reviewDailyXP: s.reviewDailyXP,
+            reviewMemoryPotions: s.reviewMemoryPotions,
+            dailyQuests: s.dailyQuests,
+            streakShield: s.streakShield,
+            pomodoro: s.pomodoro,
             evidenceNotes: s.evidenceNotes,
             studySessions: s.studySessions,
             weeklyTargetHours: s.weeklyTargetHours,
@@ -1531,6 +2186,10 @@ export const useGameStore = create<GameState>()(
             musicEnabled: s.musicEnabled,
             musicVolume: s.musicVolume,
             reduceMotion: s.reduceMotion,
+            performanceMode: s.performanceMode,
+            readingFont: s.readingFont,
+            crtScanlines: s.crtScanlines,
+            unlockedDlcPreview: s.unlockedDlcPreview,
             lessonProgress: s.lessonProgress,
             summaries: s.summaries,
             taskDone: s.taskDone,
@@ -1546,13 +2205,21 @@ export const useGameStore = create<GameState>()(
         if (!result.valid) {
           return { success: false, message: result.error };
         }
-        const migrated = migrateV1ToV2State(result.data);
+        const migrated = migrateStateToV3(result.data);
         set((prev) => ({
           ...prev,
           ...migrated,
           hasStarted: true,
           version: CURRENT_VERSION,
+          // Reset transient modals so stale overlays never linger after importing a new save
+          selectedTopicId: null,
+          scrollOnlyTopicId: null,
+          selectedBossFloorId: null,
+          levelUpModal: null,
+          newlyUnlockedIds: [],
+          storageNotice: null,
         }));
+        flushPendingStorageWrites();
         return {
           success: true,
           message: 'Data simpanan berhasil diimpor! Seluruh progres telah dipulihkan.',
@@ -1561,6 +2228,11 @@ export const useGameStore = create<GameState>()(
 
       dismissLevelUpModal: () => {
         set({ levelUpModal: null });
+      },
+
+      dismissStorageNotice: () => {
+        pendingStorageNotice = null;
+        set({ storageNotice: null });
       },
 
       clearNewlyUnlocked: () => {
@@ -1573,7 +2245,7 @@ export const useGameStore = create<GameState>()(
 
       setSfxVolume: (volume: number) => {
         const clamped =
-          typeof volume === 'number' && !Number.isNaN(volume)
+          typeof volume === 'number' && Number.isFinite(volume)
             ? Math.max(0, Math.min(1, Number(volume.toFixed(2))))
             : 0.75;
         set({ sfxVolume: clamped });
@@ -1589,7 +2261,7 @@ export const useGameStore = create<GameState>()(
 
       setMusicVolume: (volume: number) => {
         const clamped =
-          typeof volume === 'number' && !Number.isNaN(volume)
+          typeof volume === 'number' && Number.isFinite(volume)
             ? Math.max(0, Math.min(1, Number(volume.toFixed(2))))
             : 0.35;
         set({ musicVolume: clamped });
@@ -1599,9 +2271,32 @@ export const useGameStore = create<GameState>()(
         set((s) => ({ reduceMotion: !s.reduceMotion }));
       },
 
+      setPerformanceMode: (mode: PerformanceMode) => {
+        if (mode !== 'auto' && mode !== 'low' && mode !== 'high') return;
+        set({ performanceMode: mode });
+      },
+
+      setReadingFont: (font: ReadingFontPreference) => {
+        if (font !== 'comfortable' && font !== 'pixel') return;
+        set({ readingFont: font });
+      },
+
+      setCrtScanlines: (enabled: boolean) => {
+        set({ crtScanlines: Boolean(enabled) });
+      },
+
+      toggleCrtScanlines: () => {
+        set((s) => ({ crtScanlines: !s.crtScanlines }));
+      },
+
+      setUnlockedDlcPreview: (enabled: boolean) => {
+        set({ unlockedDlcPreview: Boolean(enabled) });
+      },
+
       recordChunkPracticeAttempt: (
         chunkId: string,
         activityId: string,
+        outcome: PracticeAttemptOutcome | string[],
         totalPracticeIds?: string[]
       ) => {
         const state = get();
@@ -1610,24 +2305,45 @@ export const useGameStore = create<GameState>()(
           attempts: 0,
           attemptedActivities: [],
         };
-        const attemptedSet = new Set(prev.attemptedActivities || []);
-        attemptedSet.add(activityId);
+
+        // Anti-spam check: only accept an activity when `isCorrect: true` OR `revealedAfterTwoTries: true`.
+        // Legacy array-only calls without an explicit outcome object are treated as NOT accepted.
+        const isOutcomeObj = Boolean(outcome && !Array.isArray(outcome) && typeof outcome === 'object');
+        const accepted = isOutcomeObj
+          ? Boolean(
+              (outcome as PracticeAttemptOutcome).isCorrect ||
+                (outcome as PracticeAttemptOutcome).revealedAfterTwoTries
+            )
+          : false;
+
+        const practiceIdsList = isOutcomeObj
+          ? (outcome as PracticeAttemptOutcome).totalPracticeIds ?? totalPracticeIds
+          : Array.isArray(outcome)
+          ? outcome
+          : totalPracticeIds;
+
+        const completedSet = new Set(prev.attemptedActivities || []);
+        if (accepted) {
+          completedSet.add(activityId);
+        }
 
         const foundChunk = getLessonChunkById(chunkId);
 
-        let allAttempted = prev.done;
-        if (Array.isArray(totalPracticeIds) && totalPracticeIds.length > 0) {
-          allAttempted =
-            prev.done || totalPracticeIds.every((id) => attemptedSet.has(id));
-        } else if (foundChunk) {
-          allAttempted =
-            prev.done ||
-            foundChunk.practice.every((act) => attemptedSet.has(act.id));
+        let allCompleted = prev.done;
+        if (!allCompleted && accepted) {
+          if (foundChunk) {
+            allCompleted =
+              foundChunk.practice.length === 0 ||
+              foundChunk.practice.every((act) => completedSet.has(act.id));
+          } else if (Array.isArray(practiceIdsList) && practiceIdsList.length > 0) {
+            allCompleted = practiceIdsList.every((id) => completedSet.has(id));
+          }
         }
 
+        const justCompleted = !prev.done && allCompleted;
+        const todayKey = getLocalDateKey();
         const nextReviewQueue = { ...state.reviewQueue };
-        if (allAttempted && foundChunk) {
-          const todayKey = getLocalDateKey();
+        if (allCompleted && foundChunk) {
           for (const item of foundChunk.reviewItems || []) {
             if (!nextReviewQueue[item.id]) {
               nextReviewQueue[item.id] = {
@@ -1638,42 +2354,70 @@ export const useGameStore = create<GameState>()(
           }
         }
 
+        const { nextDailyQuests, questBonusXP } = justCompleted
+          ? applyDailyQuestProgress(state.dailyQuests, { type: 'chunk' }, todayKey)
+          : { nextDailyQuests: state.dailyQuests, questBonusXP: 0 };
+
+        const oldLevel = calculateLevelFromXP(state.xp);
+        const newXP = state.xp + questBonusXP;
+        const newLevel = calculateLevelFromXP(newXP);
+        const leveledUp = newLevel > oldLevel;
+
         set({
           lessonProgress: {
             ...state.lessonProgress,
             [chunkId]: {
-              done: allAttempted,
+              done: allCompleted,
               attempts: prev.attempts + 1,
-              attemptedActivities: Array.from(attemptedSet),
+              attemptedActivities: Array.from(completedSet),
             },
           },
           reviewQueue: nextReviewQueue,
+          dailyQuests: nextDailyQuests,
+          xp: newXP,
+          levelUpModal: leveledUp
+            ? {
+                isOpen: true,
+                oldLevel,
+                newLevel,
+                newTitle: getTitleForLevel(newLevel),
+              }
+            : state.levelUpModal,
         });
+
+        return { accepted, chunkCompleted: allCompleted };
       },
 
-      completeLessonChunk: (chunkId: string, reviewItems: LessonReviewItem[]) => {
+      completeLessonChunk: (chunkId: string, reviewItems?: LessonReviewItem[]) => {
         const state = get();
         const prev = state.lessonProgress[chunkId] || {
           done: false,
           attempts: 0,
           attemptedActivities: [],
         };
-        const attemptedSet = new Set(prev.attemptedActivities || []);
-        let allAttempted = prev.done;
-        for (let tId = 1; tId <= 28; tId++) {
-          const found = getLessonChunksForTopic(tId).find((c) => c.chunkId === chunkId);
-          if (found) {
-            allAttempted =
-              prev.done ||
-              found.practice.every((act) => attemptedSet.has(act.id));
-            break;
-          }
+        const completedSet = new Set(prev.attemptedActivities || []);
+
+        // Works across Floors 1-5, Floor 6 (m1c1..m7c2), and DLC Floor 7 (d1c1..)!
+        const foundChunk = getLessonChunkById(chunkId);
+        let allCompleted = prev.done;
+        if (!allCompleted && foundChunk) {
+          allCompleted =
+            foundChunk.practice.length === 0 ||
+            foundChunk.practice.every((act) => completedSet.has(act.id));
         }
 
+        // Anti-bypass: NEVER mark chunk done or enqueue review items if practices aren't completed!
+        if (!allCompleted) {
+          return false;
+        }
+
+        const justCompleted = !prev.done;
         const todayKey = getLocalDateKey();
         const nextReviewQueue = { ...state.reviewQueue };
+        const itemsToEnqueue =
+          reviewItems && reviewItems.length > 0 ? reviewItems : foundChunk?.reviewItems || [];
 
-        for (const item of reviewItems || []) {
+        for (const item of itemsToEnqueue) {
           if (!nextReviewQueue[item.id]) {
             nextReviewQueue[item.id] = {
               box: 0,
@@ -1682,17 +2426,38 @@ export const useGameStore = create<GameState>()(
           }
         }
 
+        const { nextDailyQuests, questBonusXP } = justCompleted
+          ? applyDailyQuestProgress(state.dailyQuests, { type: 'chunk' }, todayKey)
+          : { nextDailyQuests: state.dailyQuests, questBonusXP: 0 };
+
+        const oldLevel = calculateLevelFromXP(state.xp);
+        const newXP = state.xp + questBonusXP;
+        const newLevel = calculateLevelFromXP(newXP);
+        const leveledUp = newLevel > oldLevel;
+
         set({
           lessonProgress: {
             ...state.lessonProgress,
             [chunkId]: {
               ...prev,
-              done: allAttempted,
+              done: true,
               attempts: Math.max(1, prev.attempts),
             },
           },
           reviewQueue: nextReviewQueue,
+          dailyQuests: nextDailyQuests,
+          xp: newXP,
+          levelUpModal: leveledUp
+            ? {
+                isOpen: true,
+                oldLevel,
+                newLevel,
+                newTitle: getTitleForLevel(newLevel),
+              }
+            : state.levelUpModal,
         });
+
+        return true;
       },
 
       setChunkSummary: (chunkId: string, summary: string) => {
@@ -1718,10 +2483,14 @@ export const useGameStore = create<GameState>()(
         set({ taskDone: nextTaskDone });
       },
 
-      gradeReviewItem: (itemId: string, rating: ReviewRating) => {
+      recordReviewAttempt: (
+        itemId: string,
+        rating: ReviewRating,
+        todayKey: string = getLocalDateKey()
+      ) => {
         const state = get();
-        const todayKey = getLocalDateKey();
         const currentEntry = state.reviewQueue[itemId];
+        const wasDue = Boolean(currentEntry && currentEntry.due <= todayKey);
         const nextEntry = scheduleReviewItem(
           currentEntry,
           rating,
@@ -1729,19 +2498,106 @@ export const useGameStore = create<GameState>()(
           todayKey
         );
 
-        // Reviews count toward the daily streak but give no XP
-        const nextStreakInfo = computeNextStreak(state.streak, state.lastActiveDate);
+        const perk = getAvatarPerk(state.avatarId);
+        const relicEffects = getActiveRelicEffects(state.relics);
+        const xpMultiplier = perk.reviewXpMultiplier * (1 + relicEffects.bonusReviewXpPct / 100);
+        const dailyCap = Math.round(REVIEW_DAILY_XP_CAP * xpMultiplier);
+        const cardXP = Math.round(REVIEW_CARD_BASE_XP * xpMultiplier);
+
+        const prevReviewDaily =
+          state.reviewDailyXP?.date === todayKey
+            ? state.reviewDailyXP
+            : {
+                date: todayKey,
+                xp: 0,
+                cardsReviewed: 0,
+                potionProgress: state.reviewDailyXP?.potionProgress ?? 0,
+              };
+
+        let xpAwarded = 0;
+        let potionRefilled = false;
+        let nextPotionProgress = prevReviewDaily.potionProgress;
+        let nextReviewPotions = state.reviewMemoryPotions;
+        let nextCardsToday = prevReviewDaily.cardsReviewed;
+
+        if (wasDue) {
+          nextCardsToday += 1;
+          if (prevReviewDaily.xp < dailyCap) {
+            xpAwarded = Math.min(cardXP, dailyCap - prevReviewDaily.xp);
+          }
+
+          nextPotionProgress += 1;
+          if (nextPotionProgress >= REVIEW_CARDS_PER_POTION) {
+            nextPotionProgress -= REVIEW_CARDS_PER_POTION;
+            if (nextReviewPotions < MAX_REVIEW_MEMORY_POTIONS) {
+              nextReviewPotions += 1;
+              potionRefilled = true;
+            }
+          }
+        }
+
+        const { nextDailyQuests, questBonusXP } = wasDue
+          ? applyDailyQuestProgress(state.dailyQuests, { type: 'review', delta: 1 }, todayKey)
+          : { nextDailyQuests: state.dailyQuests, questBonusXP: 0 };
+
+        const totalGain = xpAwarded + questBonusXP;
+        const oldLevel = calculateLevelFromXP(state.xp);
+        const newXP = state.xp + totalGain;
+        const newLevel = calculateLevelFromXP(newXP);
+        const leveledUp = newLevel > oldLevel;
+
+        const nextStreakInfo = computeNextStreakWithShield(
+          state.streak,
+          state.lastActiveDate,
+          state.streakShield.lastUsedWeek,
+          relicEffects.streakShieldEnabled,
+          todayKey
+        );
 
         set({
           reviewQueue: {
             ...state.reviewQueue,
-            [itemId]: nextEntry,
+            [itemId]: { box: nextEntry.box, due: nextEntry.due },
           },
+          reviewDailyXP: {
+            date: todayKey,
+            xp: prevReviewDaily.xp + xpAwarded,
+            cardsReviewed: nextCardsToday,
+            potionProgress: nextPotionProgress,
+          },
+          reviewMemoryPotions: nextReviewPotions,
+          dailyQuests: nextDailyQuests,
+          xp: newXP,
           streak: nextStreakInfo.streak,
           lastActiveDate: nextStreakInfo.lastActiveDate,
+          streakShield: { lastUsedWeek: nextStreakInfo.lastUsedWeek },
+          levelUpModal: leveledUp
+            ? {
+                isOpen: true,
+                oldLevel,
+                newLevel,
+                newTitle: getTitleForLevel(newLevel),
+              }
+            : state.levelUpModal,
         });
 
-        return nextEntry;
+        return {
+          ...nextEntry,
+          wasDue,
+          xpAwarded,
+          dailyReviewXP: prevReviewDaily.xp + xpAwarded,
+          dailyReviewXPCap: dailyCap,
+          cardsReviewedToday: nextCardsToday,
+          potionRefilled,
+          reviewMemoryPotions: nextReviewPotions,
+          dailyQuestBonusXP: questBonusXP,
+          leveledUp,
+          newLevel,
+        };
+      },
+
+      gradeReviewItem: (itemId: string, rating: ReviewRating) => {
+        return get().recordReviewAttempt(itemId, rating);
       },
 
       setIntervalScale: (scale: number) => {
@@ -1758,13 +2614,18 @@ export const useGameStore = create<GameState>()(
       resetProgress: () => {
         set({
           ...INITIAL_PERSISTED_STATE,
+          bossProgress: createInitialBossProgressMap(),
+          dailyQuests: createInitialDailyQuestsState(),
+          pomodoro: createInitialPomodoroState(),
           currentView: 'title',
           selectedTopicId: null,
           scrollOnlyTopicId: null,
           selectedBossFloorId: null,
           levelUpModal: null,
           newlyUnlockedIds: [],
+          storageNotice: null,
         });
+        flushPendingStorageWrites();
       },
     }),
     {
@@ -1797,6 +2658,11 @@ export const useGameStore = create<GameState>()(
         questionStats: state.questionStats,
         bossProgress: state.bossProgress,
         dojoDailyXP: state.dojoDailyXP,
+        reviewDailyXP: state.reviewDailyXP,
+        reviewMemoryPotions: state.reviewMemoryPotions,
+        dailyQuests: state.dailyQuests,
+        streakShield: state.streakShield,
+        pomodoro: state.pomodoro,
         evidenceNotes: state.evidenceNotes,
         studySessions: state.studySessions,
         weeklyTargetHours: state.weeklyTargetHours,
@@ -1808,6 +2674,10 @@ export const useGameStore = create<GameState>()(
         musicEnabled: state.musicEnabled,
         musicVolume: state.musicVolume,
         reduceMotion: state.reduceMotion,
+        performanceMode: state.performanceMode,
+        readingFont: state.readingFont,
+        crtScanlines: state.crtScanlines,
+        unlockedDlcPreview: state.unlockedDlcPreview,
         lessonProgress: state.lessonProgress,
         summaries: state.summaries,
         taskDone: state.taskDone,
@@ -1816,10 +2686,12 @@ export const useGameStore = create<GameState>()(
       }),
       migrate: (persistedState: unknown, _version: number) => {
         try {
-          if (!persistedState || typeof persistedState !== 'object') {
+          if (!persistedState || typeof persistedState !== 'object' || Array.isArray(persistedState)) {
             return {
               ...INITIAL_PERSISTED_STATE,
               bossProgress: createInitialBossProgressMap(),
+              dailyQuests: createInitialDailyQuestsState(),
+              pomodoro: createInitialPomodoroState(),
             };
           }
           return migrateStateToV3(persistedState as Record<string, unknown>);
@@ -1827,19 +2699,24 @@ export const useGameStore = create<GameState>()(
           return {
             ...INITIAL_PERSISTED_STATE,
             bossProgress: createInitialBossProgressMap(),
+            dailyQuests: createInitialDailyQuestsState(),
+            pomodoro: createInitialPomodoroState(),
           };
         }
       },
       merge: (persistedState: unknown, currentState: GameState) => {
-        if (!persistedState || typeof persistedState !== 'object') {
+        if (!persistedState || typeof persistedState !== 'object' || Array.isArray(persistedState)) {
           return currentState;
         }
         const normalized = migrateStateToV3(persistedState as Record<string, unknown>);
         return {
           ...currentState,
           ...normalized,
+          storageNotice: currentState.storageNotice ?? pendingStorageNotice,
         };
       },
     }
   )
 );
+
+storeRef = useGameStore;

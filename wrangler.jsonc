@@ -1,0 +1,9 @@
+{
+  // Cloudflare Pages configuration (Free Tier compatible, zero Node polyfills required).
+  // Note: public/_redirects is intentionally omitted — Cloudflare Pages natively serves
+  // /index.html (200) for SPA routes when no root 404.html exists, while public/assets/404.html
+  // ensures missing hashed assets under /assets/* return a real 404.
+  "name": "dungeon-learning-ml-dl",
+  "compatibility_date": "2026-12-01",
+  "pages_build_output_dir": "./dist"
+}

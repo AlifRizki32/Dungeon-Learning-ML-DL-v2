@@ -1,10 +1,117 @@
 /**
- * Source of truth for "Dungeon Belajar ML & DL"
- * Contains all 28 topics across 5 phases, 5 Floor Bosses, Floor 6 (Menara Master) quests,
- * pixel relics, badges, and time estimation summary.
+ * Single Source of Truth for "Dungeon Belajar ML & DL"
+ * Contains all 28 core topics across 5 phases, 5 core Floor Bosses,
+ * Floor 6 (Menara Master) quests (canonical m1..m7),
+ * Floor 7 (Optional DLC: Sayap GenAI & Agen — topics 29..34 + Boss 7),
+ * pixel relics, badges, avatars, and time estimation summary.
  */
 
-export const ROADMAP_ASSUMPTIONS = {
+export interface WeeksRange {
+  min: number;
+  max: number;
+}
+
+export interface RelicItem {
+  id: string;
+  name: string;
+  source: string;
+  iconType: string;
+  description: string;
+}
+
+export interface BadgeItem {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface TopicItem {
+  id: string;
+  number: number;
+  floorId: number;
+  name: string;
+  scope: string;
+  weeks: WeeksRange;
+  understandingSign: string;
+  parallel: boolean;
+  parallelNote?: string;
+  recommendedFloor?: number;
+  monsterName: string;
+  flavor: string;
+  relic?: RelicItem;
+}
+
+export interface BossItem {
+  id: string;
+  floorId: number;
+  name: string;
+  title: string;
+  spriteType: string;
+  challenge: string;
+  badge: BadgeItem;
+  relic: RelicItem;
+}
+
+export interface FloorItem {
+  id: number;
+  floorNumber: number;
+  phaseTitle: string;
+  shortTitle: string;
+  subtitle: string;
+  weeks: WeeksRange;
+  monsterFamily: string;
+  monsterType: string;
+  themeColor: string;
+  isGuildHall: boolean;
+  optional?: boolean;
+  parallelTag?: string;
+  boss: BossItem;
+  topics: TopicItem[];
+}
+
+export interface TowerQuestItem {
+  id: string;
+  number: number;
+  title: string;
+  description: string;
+  relic: string;
+  references: string[];
+  xp: number;
+}
+
+export interface TowerFloorDefinition {
+  id: number;
+  floorNumber: number;
+  title: string;
+  subtitle: string;
+  unverifiedLinksNote: string;
+  guardianName: string;
+  quests: TowerQuestItem[];
+}
+
+export interface AvatarItem {
+  id: string;
+  name: string;
+  role: string;
+  color: string;
+}
+
+export interface RoadmapAssumptions {
+  summaryShort: string;
+  totalBeforeOverlap: { min: number; max: number; label: string };
+  totalAfterPythonParallel: { min: number; max: number; label: string };
+  totalEffective: {
+    min: number;
+    max: number;
+    monthsMin: number;
+    monthsMax: number;
+    hoursPerWeek: string;
+    label: string;
+  };
+  disclaimer: string;
+}
+
+export const ROADMAP_ASSUMPTIONS: RoadmapAssumptions = {
   summaryShort:
     'Estimasi waktu: 15-20 bulan pada ritme 8-10 jam/minggu (pada 20 jam/minggu kira-kira separuhnya). Semua angka waktu adalah perkiraan kasar.',
   totalBeforeOverlap: { min: 79, max: 104, label: '79-104 minggu (sebelum paralel)' },
@@ -21,7 +128,7 @@ export const ROADMAP_ASSUMPTIONS = {
     'Semua angka waktu adalah perkiraan kasar. Pada 20 jam/minggu, durasi efektif menjadi sekitar separuhnya.',
 };
 
-export const AVATARS = [
+export const AVATARS: AvatarItem[] = [
   {
     id: 'alchemist',
     name: 'Penyihir Tensor',
@@ -48,7 +155,11 @@ export const AVATARS = [
   },
 ];
 
-export const FLOORS = [
+/**
+ * Core 5 Dungeon Floors (28 core topics, 66-88 effective weeks).
+ * DLC_FLOOR (Floor 7) is intentionally kept separate so core totals never inflate.
+ */
+export const FLOORS: FloorItem[] = [
   {
     id: 1,
     floorNumber: 1,
@@ -88,7 +199,7 @@ export const FLOORS = [
         number: 1,
         floorId: 1,
         name: 'Matematika dasar',
-        scope: 'pecahan, persen, fungsi, grafik',
+        scope: 'pecahan, persen, fungsi, grafik, eksponensial (e^x), logaritma (ln, log₂)',
         weeks: { min: 1, max: 2 },
         understandingSign: 'Bisa membaca grafik dan menyederhanakan rumus',
         parallel: false,
@@ -148,7 +259,7 @@ export const FLOORS = [
         number: 6,
         floorId: 1,
         name: 'Python untuk data',
-        scope: 'NumPy, pandas, matplotlib',
+        scope: 'Python dasar, NumPy, pandas, matplotlib',
         weeks: { min: 3, max: 4 },
         understandingSign: 'Bisa membersihkan dan memvisualisasikan satu dataset',
         parallel: true,
@@ -196,7 +307,7 @@ export const FLOORS = [
         number: 7,
         floorId: 2,
         name: 'Alur kerja ML',
-        scope: 'pembersihan data, split train/test, preprocessing, feature engineering',
+        scope: 'pembersihan data, split train/val/test, preprocessing, feature engineering',
         weeks: { min: 2, max: 3 },
         understandingSign: 'Bisa menyiapkan data tanpa kebocoran data (data leakage)',
         parallel: false,
@@ -208,7 +319,7 @@ export const FLOORS = [
         number: 8,
         floorId: 2,
         name: 'Regresi linear dan logistik',
-        scope: 'fungsi loss, gradient descent sederhana, interpretasi koefisien',
+        scope: 'fungsi loss, gradient descent sederhana, interpretasi koefisien, softmax multi-kelas',
         weeks: { min: 3, max: 3 },
         understandingSign: 'Bisa membuat regresi logistik dari nol',
         parallel: false,
@@ -220,7 +331,7 @@ export const FLOORS = [
         number: 9,
         floorId: 2,
         name: 'Evaluasi model',
-        scope: 'confusion matrix, precision, recall, F1, ROC-AUC, cross-validation, bias-variance',
+        scope: 'confusion matrix, precision, recall, F1, ROC/PR-AUC, MAE/RMSE/R², cross-validation, bias-variance, regularisasi L1/L2',
         weeks: { min: 2, max: 3 },
         understandingSign: 'Bisa mendiagnosis overfitting dari kurva latih vs uji',
         parallel: false,
@@ -232,7 +343,7 @@ export const FLOORS = [
         number: 10,
         floorId: 2,
         name: 'Model berbasis pohon dan lainnya',
-        scope: 'decision tree, random forest, gradient boosting, SVM, k-NN',
+        scope: 'decision tree (Gini & Entropi), random forest, gradient boosting, SVM, k-NN',
         weeks: { min: 4, max: 4 },
         understandingSign: 'Bisa memilih model dan menjelaskan alasannya',
         parallel: false,
@@ -291,7 +402,7 @@ export const FLOORS = [
         number: 12,
         floorId: 3,
         name: 'Neural network dari nol',
-        scope: 'neuron, fungsi aktivasi, backpropagation, optimizer (SGD, Adam)',
+        scope: 'neuron, MLP multi-lapis, fungsi aktivasi, backpropagation, mini-batch, optimizer (SGD, Adam)',
         weeks: { min: 4, max: 4 },
         understandingSign: 'Bisa membuat neural network kecil hanya dengan NumPy',
         parallel: false,
@@ -303,7 +414,7 @@ export const FLOORS = [
         number: 13,
         floorId: 3,
         name: 'PyTorch',
-        scope: 'tensor, autograd, training loop',
+        scope: 'tensor, autograd, nn.Module, Dataset/DataLoader, training loop, state_dict',
         weeks: { min: 3, max: 4 },
         understandingSign: 'Bisa melatih model dengan loop sendiri',
         parallel: false,
@@ -315,7 +426,7 @@ export const FLOORS = [
         number: 14,
         floorId: 3,
         name: 'CNN',
-        scope: 'konvolusi, pooling, klasifikasi gambar, transfer learning',
+        scope: 'konvolusi, pooling, data augmentation, ResNet/skip connection, klasifikasi gambar, transfer learning',
         weeks: { min: 3, max: 4 },
         understandingSign: 'Bisa melatih klasifikasi gambar dengan model pralatih',
         parallel: false,
@@ -339,7 +450,7 @@ export const FLOORS = [
         number: 16,
         floorId: 3,
         name: 'Transformer',
-        scope: 'attention, arsitektur encoder-decoder, model bahasa',
+        scope: 'self-attention, multi-head attention, causal masking, LayerNorm/FFN, arsitektur encoder-decoder, model bahasa',
         weeks: { min: 4, max: 4 },
         understandingSign: 'Bisa menjelaskan self-attention dengan gambar sendiri',
         parallel: false,
@@ -351,7 +462,7 @@ export const FLOORS = [
         number: 17,
         floorId: 3,
         name: 'Praktik training',
-        scope: 'dropout, batch norm, tuning hyperparameter, learning rate schedule',
+        scope: 'dropout, batch norm, AdamW & weight decay, early stopping, tuning hyperparameter, learning rate schedule',
         weeks: { min: 2, max: 3 },
         understandingSign: 'Bisa memperbaiki model yang tidak mau belajar',
         parallel: false,
@@ -410,7 +521,7 @@ export const FLOORS = [
         number: 19,
         floorId: 4,
         name: 'Edge AI / TinyML',
-        scope: 'kuantisasi, pruning, TensorFlow Lite, mikrokontroler',
+        scope: 'kuantisasi, pruning, TensorFlow Lite / LiteRT, mikrokontroler',
         weeks: { min: 4, max: 6 },
         understandingSign: 'Bisa menjalankan model kecil di perangkat embedded',
         parallel: false,
@@ -475,7 +586,8 @@ export const FLOORS = [
         weeks: { min: 3, max: 4 },
         understandingSign: 'Proyek ada di repositori Git dengan riwayat commit rapi dan tes dasar',
         parallel: true,
-        parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        parallelNote: 'paling efektif paralel dengan Fase 1-2 lewat proyek',
+        recommendedFloor: 1,
         monsterName: 'Hantu Konflik Merge',
         flavor: 'Bayangan kode kusut yang muncul saat proyek tidak memiliki struktur dan pengujian.',
         relic: {
@@ -496,6 +608,7 @@ export const FLOORS = [
         understandingSign: 'Punya dataset sendiri dari sensor beserta catatan kualitasnya',
         parallel: true,
         parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        recommendedFloor: 2,
         monsterName: 'Raksasa Lumpur Anomali',
         flavor: 'Monster data mentah penuh noise, nilai hilang, dan kelas timpang dari dunia nyata.',
         relic: {
@@ -515,7 +628,8 @@ export const FLOORS = [
         weeks: { min: 4, max: 6 },
         understandingSign: 'Sensor terbaca dan datanya terkirim stabil selama 24 jam',
         parallel: true,
-        parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        parallelNote: 'paling efektif paralel dengan Fase 4 lewat proyek IoT',
+        recommendedFloor: 4,
         monsterName: 'Gremlin Tegangan Drop',
         flavor: 'Pengacau kabel I2C dan sinyal MQTT yang suka mematikan sensor di tengah malam.',
         relic: {
@@ -536,6 +650,7 @@ export const FLOORS = [
         understandingSign: 'Tiap proyek punya baseline sederhana dan daftar kesalahan terbesar',
         parallel: true,
         parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        recommendedFloor: 2,
         monsterName: 'Mimik Akurasi Palsu',
         flavor: 'Peti harta berwujud metrik tinggi yang ternyata kalah oleh baseline sederhana.',
         relic: {
@@ -555,7 +670,8 @@ export const FLOORS = [
         weeks: { min: 2, max: 2 },
         understandingSign: 'Demo tetap jalan saat jaringan atau sensor gagal, ada video cadangan',
         parallel: true,
-        parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        parallelNote: 'paling efektif paralel dengan Fase 4 lewat proyek akhir',
+        recommendedFloor: 4,
         monsterName: 'Iblis Efek Demo',
         flavor: 'Kutukan klasik yang membuat Wi-Fi putus dan sensor macet tepat saat ditonton juri.',
         relic: {
@@ -575,7 +691,8 @@ export const FLOORS = [
         weeks: { min: 2, max: 3 },
         understandingSign: 'Bisa presentasi 10 menit dan menjawab 5 pertanyaan sulit',
         parallel: true,
-        parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        parallelNote: 'paling efektif paralel dengan Fase 4 lewat proyek akhir',
+        recommendedFloor: 4,
         monsterName: 'Sphinx Sidang Penguji',
         flavor: 'Penjaga panggung yang melontarkan lima pertanyaan tajam tentang kelemahan sistemmu.',
         relic: {
@@ -596,6 +713,7 @@ export const FLOORS = [
         understandingSign: 'Ada rencana satu halaman dengan batas lingkup sebelum mulai',
         parallel: true,
         parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        recommendedFloor: 2,
         monsterName: 'Gurita Scope Creep',
         flavor: 'Monster bertentakel fitur tambahan yang menenggelamkan proyek sebelum rilis MVP.',
         relic: {
@@ -611,11 +729,12 @@ export const FLOORS = [
         number: 28,
         floorId: 5,
         name: 'Keamanan, privasi, etika',
-        scope: 'data pengguna, keamanan perangkat IoT',
+        scope: 'data pengguna, keamanan perangkat IoT, model cards',
         weeks: { min: 1, max: 2 },
         understandingSign: 'Tiap proyek punya jawaban singkat soal data dan keamanan',
         parallel: true,
-        parallelNote: 'paling efektif paralel dengan Fase 2-4 lewat proyek',
+        parallelNote: 'paling efektif paralel dengan Fase 4 lewat proyek',
+        recommendedFloor: 4,
         monsterName: 'Bayangan Penyadap IoT',
         flavor: 'Penyusup senyap yang mengincar celah privasi data pengguna dan kredensial perangkat.',
         relic: {
@@ -630,7 +749,161 @@ export const FLOORS = [
   },
 ];
 
-export const TOWER_FLOOR = {
+/**
+ * Optional DLC Wing (Floor 7): GenAI, Modern LLMs, Agents, PEFT, Diffusion, RL & AI Security.
+ * Unlocked after defeating Floor 3 Boss OR via free-explore preview.
+ * NEVER added to core FLOORS (1-5) so core 66-88 week roadmap totals remain untouched.
+ */
+export const DLC_FLOOR: FloorItem = {
+  id: 7,
+  floorNumber: 7,
+  phaseTitle: 'Ekspansi Opsional (Pasca-Lantai 3): GenAI, LLM & Agen Modern',
+  shortTitle: 'Sayap GenAI & Agen (Ekspansi Opsional)',
+  subtitle:
+    'Modul opsional AI modern (2024–2026) yang terbuka setelah menaklukkan Bos Lantai 3 — tidak memperpanjang estimasi inti 66–88 minggu dan tidak memblokir Lantai 4 maupun Menara Master.',
+  weeks: { min: 8, max: 12 },
+  monsterFamily: 'Ilusionis GenAI',
+  monsterType: 'illusionist',
+  themeColor: '#22d3ee',
+  isGuildHall: false,
+  optional: true,
+  parallelTag: 'Ekspansi Opsional Pasca-Lantai 3 — tidak memblokir Lantai 4 atau Lantai 6.',
+  boss: {
+    id: 'boss-7',
+    floorId: 7,
+    name: 'Ilusionis Halusinasi Agung',
+    title: 'Penguasa Fatamorgana GenAI & Agen',
+    spriteType: 'boss-illusionist',
+    challenge:
+      'Jinakkan halusinasi LLM dengan RAG & suhu sampling yang tepat, pasang guardrail ReAct & anti prompt-injection, serta rancang adaptasi LoRA hemat memori.',
+    badge: {
+      id: 'badge-f7',
+      name: 'Lencana Arsitek GenAI',
+      description: 'Menaklukkan Sayap Ekspansi GenAI & Agen serta mengalahkan Ilusionis Halusinasi Agung.',
+    },
+    relic: {
+      id: 'relic-boss-7',
+      name: 'Prisma Kebenaran GenAI',
+      source: 'Bos Ekspansi (Lantai 7): Ilusionis Halusinasi Agung',
+      iconType: 'prism-genai',
+      description:
+        'Prisma penjernih konteks yang menyingkap halusinasi, menjaga batas alat agen, dan menangkal prompt injection.',
+    },
+  },
+  topics: [
+    {
+      id: 'topic-29',
+      number: 29,
+      floorId: 7,
+      name: 'Tokenisasi, Embeddings & Pencarian Semantik',
+      scope: 'subword/BPE tokenisasi, vektor embedding, cosine similarity, pencarian semantik',
+      weeks: { min: 1, max: 2 },
+      understandingSign:
+        'Bisa menjelaskan pengaruh tokenisasi pada biaya/konteks dan membandingkan kemiripan makna dengan cosine similarity',
+      parallel: false,
+      monsterName: 'Specter Token Pecah',
+      flavor: 'Roh pemecah kata yang menguji pemahaman potongan subword dan peta bintang makna.',
+    },
+    {
+      id: 'topic-30',
+      number: 30,
+      floorId: 7,
+      name: 'LLM Modern: Decoder-Only, Sampling & Alignment',
+      scope: 'arsitektur decoder-only, temperature, top-k, top-p, pretraining, SFT, RLHF/DPO',
+      weeks: { min: 1, max: 2 },
+      understandingSign:
+        'Bisa memilih parameter sampling sesuai kebutuhan tugas dan membedakan tahap pretraining, SFT, serta alignment',
+      parallel: false,
+      monsterName: 'Penyair Acak Suhu',
+      flavor: 'Penyair berapi yang meracau jika suhu sampling terlalu liar dan kaku bila terlalu beku.',
+    },
+    {
+      id: 'topic-31',
+      number: 31,
+      floorId: 7,
+      name: 'Prompt Engineering, Context Window, RAG & Anti-Halusinasi',
+      scope: 'prompt terstruktur, few-shot, context window, chunking, retrieval-augmented generation (RAG), sitasi sumber',
+      weeks: { min: 2, max: 2 },
+      understandingSign:
+        'Bisa merancang alur RAG sederhana dengan potongan dokumen relevan dan memverifikasi sitasi anti-halusinasi',
+      parallel: false,
+      monsterName: 'Fatamorgana Sitasi',
+      flavor: 'Ilusionis meyakinkan yang mengarang fakta palsu jika tidak diikat pada sumber tepercaya.',
+    },
+    {
+      id: 'topic-32',
+      number: 32,
+      floorId: 7,
+      name: 'AI Agents (ReAct), Guardrails & MCP Tool Calling',
+      scope: 'pola Reason-Act-Observe (ReAct), tool calling JSON, max-steps guardrail, konsep Model Context Protocol (MCP)',
+      weeks: { min: 2, max: 2 },
+      understandingSign:
+        'Bisa merakit loop agen ReAct dengan validasi skema alat dan guardrail batas langkah yang aman',
+      parallel: false,
+      monsterName: 'Automaton Loop Liar',
+      flavor: 'Golem otonom yang terus memanggil alat tanpa henti bila guardrail dan skemanya longgar.',
+    },
+    {
+      id: 'topic-33',
+      number: 33,
+      floorId: 7,
+      name: 'PEFT (LoRA/QLoRA), Diffusion & Multimodal Dasar',
+      scope: 'adapter rank rendah LoRA/QLoRA, hemat VRAM, proses denoising diffusion, penyelarasan gambar-teks (CLIP/VLM)',
+      weeks: { min: 1, max: 2 },
+      understandingSign:
+        'Bisa menghitung penghematan parameter adapter LoRA dan menjelaskan prinsip denoising diffusion serta model multimodal',
+      parallel: false,
+      monsterName: 'Kabut Denoising LoRA',
+      flavor: 'Awan piksel acak yang perlahan membentuk gambar tajam sambil menempelkan catatan rank rendah.',
+    },
+    {
+      id: 'topic-34',
+      number: 34,
+      floorId: 7,
+      name: 'Reinforcement Learning Dasar & Keamanan GenAI',
+      scope: 'agent-environment-reward, eksplorasi vs eksploitasi (ε-greedy), discount γ, model cards, OWASP LLM & prompt injection',
+      weeks: { min: 1, max: 2 },
+      understandingSign:
+        'Bisa menjelaskan trade-off eksplorasi-eksploitasi RL serta mengenali dan memitigasi serangan prompt injection',
+      parallel: false,
+      monsterName: 'Penghipnotis Prompt',
+      flavor: 'Pengacau instruksi tersembunyi yang mencoba membajak peran model dan menguji strategi reward agen.',
+    },
+  ],
+};
+
+/**
+ * Maps legacy Floor 6 Tower Quest IDs (`master-1..7`, `tower-1..7`) to canonical IDs (`m1..m7`).
+ */
+export const LEGACY_TOWER_QUEST_ID_MAP: Record<string, string> = {
+  'master-1': 'm1',
+  'master-2': 'm2',
+  'master-3': 'm3',
+  'master-4': 'm4',
+  'master-5': 'm5',
+  'master-6': 'm6',
+  'master-7': 'm7',
+  'tower-1': 'm1',
+  'tower-2': 'm2',
+  'tower-3': 'm3',
+  'tower-4': 'm4',
+  'tower-5': 'm5',
+  'tower-6': 'm6',
+  'tower-7': 'm7',
+};
+
+export const CANONICAL_TOWER_QUEST_IDS = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'] as const;
+
+export function normalizeTowerQuestId(rawId: string): string | null {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim().toLowerCase();
+  if ((CANONICAL_TOWER_QUEST_IDS as readonly string[]).includes(trimmed)) {
+    return trimmed;
+  }
+  return LEGACY_TOWER_QUEST_ID_MAP[trimmed] ?? null;
+}
+
+export const TOWER_FLOOR: TowerFloorDefinition = {
   id: 6,
   floorNumber: 6,
   title: 'Lantai 6: Menara Master',
@@ -638,14 +911,15 @@ export const TOWER_FLOOR = {
     'Menyelesaikan peta ini membuatmu kompeten, bukan master; penguasaan butuh bertahun-tahun lagi dan diukur dari seberapa sering kamu membangun, merusak, dan memperbaiki sistem nyata.',
   unverifiedLinksNote:
     'Catatan: Tautan spesifik untuk buku, kursus, kanal, dan paper di bawah tidak diverifikasi di dalam game ini — silakan cari langsung judul-judul tersebut di mesin pencari atau repositori resmi.',
-  guardianName: 'Penjaga Puncak Menara Master',
+  guardianName: 'Cermin Puncak',
   quests: [
     {
-      id: 'master-1',
+      id: 'm1',
       number: 1,
       title: 'Perdalam teori',
       description:
         'Pelajari ML probabilistik, optimisasi, teori informasi, dan statistical learning theory.',
+      relic: 'Kitab Teori',
       references: [
         'Buku: An Introduction to Statistical Learning',
         'Buku: Pattern Recognition and Machine Learning (Bishop)',
@@ -655,25 +929,27 @@ export const TOWER_FLOOR = {
       xp: 150,
     },
     {
-      id: 'master-2',
+      id: 'm2',
       number: 2,
       title: 'Kursus dan kanal',
       description:
         'Ikuti kursus mendalam dan kanal visualisasi konsep untuk memperkokoh intuisi matematika serta arsitektur.',
+      relic: 'Gulungan Kursus',
       references: [
         'Kursus: Machine Learning Specialization (Andrew Ng)',
         'Kursus: fast.ai',
         'Kursus: Stanford CS229, CS231n, CS224n',
-        'YouTube: StatQuest, 3Blue1Brown (tautan spesifik tidak diverifikasi, cari langsung judulnya)',
+        'YouTube: StatQuest, 3Blue1Brown',
       ],
       xp: 150,
     },
     {
-      id: 'master-3',
+      id: 'm3',
       number: 3,
       title: 'Baca dan replikasi paper klasik',
       description:
         'Baca paper fondasi dan implementasikan sendiri hasilnya dari kode, bukan sekadar memakai pustaka.',
+      relic: 'Prasasti Paper',
       references: [
         'Paper: Adam',
         'Paper: Dropout',
@@ -683,11 +959,12 @@ export const TOWER_FLOOR = {
       xp: 150,
     },
     {
-      id: 'master-4',
+      id: 'm4',
       number: 4,
       title: 'Bangun portofolio',
       description:
         'Bangun minimal 3 proyek end-to-end, salah satunya di perangkat embedded/IoT. Catat keputusan teknis, kegagalan, dan cara memperbaikinya.',
+      relic: 'Lencana Portofolio',
       references: [
         'Target: >= 3 proyek end-to-end (minimal 1 proyek embedded / IoT)',
         'Dokumentasi: Catatan keputusan teknis, kegagalan, dan perbaikan',
@@ -695,11 +972,12 @@ export const TOWER_FLOOR = {
       xp: 150,
     },
     {
-      id: 'master-5',
+      id: 'm5',
       number: 5,
       title: 'Uji diri dengan tekanan nyata',
       description:
         'Uji kemampuan di lingkungan kompetitif atau kolaboratif dengan standar kode dan evaluasi dunia nyata.',
+      relic: 'Medali Tekanan',
       references: [
         'Kompetisi: Kaggle atau lomba kampus',
         'Kontribusi Open-Source: Perbaikan dokumentasi atau bug kecil',
@@ -707,11 +985,12 @@ export const TOWER_FLOOR = {
       xp: 150,
     },
     {
-      id: 'master-6',
+      id: 'm6',
       number: 6,
       title: 'Pilih satu spesialisasi',
       description:
         'Fokus pada satu ranah utama: computer vision, NLP, time series dan data sensor, reinforcement learning, atau TinyML.',
+      relic: 'Kompas Spesialis',
       references: [
         'Pilihan bidang: Computer vision, NLP, time series & data sensor, reinforcement learning, TinyML',
         'Rekomendasi minat AI + IoT: Time series dan TinyML paling cocok',
@@ -719,11 +998,12 @@ export const TOWER_FLOOR = {
       xp: 150,
     },
     {
-      id: 'master-7',
+      id: 'm7',
       number: 7,
       title: 'Ajarkan ke orang lain',
       description:
         'Bagikan ilmu lewat blog, video pendek, atau penjelasan langsung ke teman. Bagian yang sulit kamu jelaskan adalah bagian yang belum benar-benar kamu pahami.',
+      relic: 'Obor Pengajar',
       references: [
         'Media: Blog teknis, video pendek, atau sesi diskusi bersama teman',
       ],
@@ -732,11 +1012,52 @@ export const TOWER_FLOOR = {
   ],
 };
 
-export const ALL_TOPICS = FLOORS.flatMap((f) => f.topics);
+export const ALL_TOPICS: TopicItem[] = FLOORS.flatMap((f) => f.topics);
 
-export const ALL_RELICS = [
+export const ALL_FLOORS_WITH_DLC: FloorItem[] = [...FLOORS, DLC_FLOOR];
+
+export const ALL_TOPICS_WITH_DLC: TopicItem[] = ALL_FLOORS_WITH_DLC.flatMap((f) => f.topics);
+
+export const CORE_BOSS_IDS: string[] = FLOORS.map((f) => f.boss.id);
+
+export const ALL_BOSS_IDS_WITH_DLC: string[] = ALL_FLOORS_WITH_DLC.map((f) => f.boss.id);
+
+export const ALL_RELICS: RelicItem[] = [
   ...FLOORS.map((f) => f.boss.relic),
-  ...FLOORS[4].topics.map((t) => t.relic),
+  ...FLOORS[4].topics
+    .map((t) => t.relic)
+    .filter((r): r is RelicItem => Boolean(r)),
 ];
 
-export const ALL_BADGES = FLOORS.map((f) => f.boss.badge);
+export const DLC_RELICS: RelicItem[] = [DLC_FLOOR.boss.relic];
+
+export const ALL_RELICS_WITH_DLC: RelicItem[] = [...ALL_RELICS, ...DLC_RELICS];
+
+export const ALL_BADGES: BadgeItem[] = FLOORS.map((f) => f.boss.badge);
+
+export const DLC_BADGES: BadgeItem[] = [DLC_FLOOR.boss.badge];
+
+export const ALL_BADGES_WITH_DLC: BadgeItem[] = [...ALL_BADGES, ...DLC_BADGES];
+
+/**
+ * Looks up a dungeon floor by numeric ID across Floors 1-5 and optional DLC Floor 7.
+ * (Floor 6 is the Menara Master progression tower exported as TOWER_FLOOR.)
+ */
+export function getFloorById(floorId: number): FloorItem | undefined {
+  return ALL_FLOORS_WITH_DLC.find((f) => f.id === floorId);
+}
+
+/**
+ * Looks up a topic by numeric number (1..34) or string ID ('topic-1'..'topic-34', '1'..'34')
+ * across core Floors 1-5 and optional DLC Floor 7.
+ */
+export function getTopicById(topicId: string | number): TopicItem | undefined {
+  if (typeof topicId === 'number') {
+    return ALL_TOPICS_WITH_DLC.find((t) => t.number === topicId);
+  }
+  const trimmed = String(topicId).trim().toLowerCase();
+  const numMatch = /^(?:topic-)?(\d+)$/.exec(trimmed);
+  if (!numMatch) return undefined;
+  const num = Number(numMatch[1]);
+  return ALL_TOPICS_WITH_DLC.find((t) => t.number === num);
+}
