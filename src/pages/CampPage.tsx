@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ALL_TOPICS, FLOORS } from '../data/roadmap.js';
-import { useGameStore } from '../store/useGameStore';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ALL_FLOORS_WITH_DLC, ALL_TOPICS_WITH_DLC } from '../data/roadmap';
+import { getPomodoroElapsedSeconds, useGameStore } from '../store/useGameStore';
 import { getDisplayStreak } from '../game/formulas';
+import { getActiveRelicEffects } from '../game/spellbookEngine';
 import {
   WEEKLY_BONUS_XP,
   calculateProjectedCompletion,
@@ -11,7 +12,293 @@ import {
   getWeekStartDateKey,
 } from '../game/campTracker';
 import { CampfireSprite, PixelTimerSprite } from '../components/PixelSprites';
-import { useSound } from '../hooks/useSound.js';
+import { useSound } from '../hooks/useSound';
+
+/**
+ * Isolated leaf component that owns the 1-second Pomodoro `nowMs` clock interval
+ * so the rest of CampPage (Campfire SVG, 8-week SVG bar chart, projection, forms,
+ * and session history) NEVER re-renders every second while Pomodoro runs!
+ */
+const CampPomodoroPanel: React.FC<{
+  onFeedback: (msg: string) => void;
+}> = React.memo(({ onFeedback }) => {
+  const pomodoro = useGameStore((s) => s.pomodoro);
+  const startPomodoro = useGameStore((s) => s.startPomodoro);
+  const pausePomodoro = useGameStore((s) => s.pausePomodoro);
+  const resetPomodoro = useGameStore((s) => s.resetPomodoro);
+  const completePomodoroSessionStore = useGameStore((s) => s.completePomodoroSession);
+
+  const { playClick, playDefeat, playLevelUp } = useSound();
+
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (pomodoro.status !== 'running') return undefined;
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [pomodoro.status, pomodoro.startedAt]);
+
+  const elapsedSeconds = getPomodoroElapsedSeconds(pomodoro, nowMs);
+  const pomoTotalSecs = Math.max(60, pomodoro.targetMinutes * 60);
+  const pomoSecondsLeft = Math.max(0, pomoTotalSecs - elapsedSeconds);
+  const elapsedWholeMinutes = Math.min(
+    pomodoro.targetMinutes,
+    Math.floor(elapsedSeconds / 60)
+  );
+  const pomoRunning = pomodoro.status === 'running';
+  const pomoPaused = pomodoro.status === 'paused';
+
+  const pomoMM = String(Math.floor(pomoSecondsLeft / 60)).padStart(2, '0');
+  const pomoSS = String(pomoSecondsLeft % 60).padStart(2, '0');
+  const pomoProgressPct = Math.min(100, Math.round((elapsedSeconds / pomoTotalSecs) * 100));
+
+  const handleLogPomodoroSession = () => {
+    if (pomodoro.mode === 'break' || elapsedWholeMinutes < 1) return;
+    const result = completePomodoroSessionStore();
+    if (!result.logged) {
+      onFeedback('Belum mencapai minimal 1 menit fokus nyata untuk dicatat.');
+      return;
+    }
+    if (result.bonusXPAwarded > 0) {
+      playLevelUp();
+      onFeedback(
+        `Sesi Pomodoro (${result.minutesLogged} menit nyata) tercatat! Target mingguan tercapai — BONUS +${result.bonusXPAwarded} XP!`
+      );
+    } else {
+      playDefeat();
+      onFeedback(
+        `Sesi Pomodoro ${result.minutesLogged} menit nyata berhasil dicatat ke jurnal belajarmu!`
+      );
+    }
+  };
+
+  const handleSelectPomoPreset = (mins: number) => {
+    playClick();
+    resetPomodoro({
+      mode: pomodoro.mode,
+      targetMinutes: mins,
+      topicId: pomodoro.topicId,
+    });
+  };
+
+  const handleSwitchPomoMode = (nextMode: 'focus' | 'break') => {
+    playClick();
+    resetPomodoro({
+      mode: nextMode,
+      targetMinutes: nextMode === 'break' ? 5 : 25,
+      topicId: pomodoro.topicId,
+    });
+  };
+
+  return (
+    <section
+      aria-label="Timer Fokus Pixel Pomodoro"
+      className="pixel-box p-4 sm:p-6 flex flex-col justify-between"
+    >
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+          <span className="font-pixel text-[10px] text-[#3ac5eb]">
+            TIMER FOKUS GLOBAL (PERSISTEN ANTAR HALAMAN)
+          </span>
+          <span
+            className={`font-pixel text-[10px] px-2 py-0.5 border ${
+              pomoRunning
+                ? 'bg-[#0a1714] border-[#38d864] text-[#38d864]'
+                : pomoPaused
+                ? 'bg-[#241b2f] border-[#f5b935] text-[#f5b935]'
+                : 'bg-[#0d0a1a] border-[#5c4e99] text-[#c0b8dd]'
+            }`}
+          >
+            {pomoRunning ? '● BERJALAN' : pomoPaused ? '⏸ JEDA' : 'SIAGA'}
+          </span>
+        </div>
+        <h2 className="font-pixel text-xs sm:text-sm text-[#f5b935] border-b-2 border-[#3a306e] pb-3 mb-4">
+          PIXEL POMODORO TIMER
+        </h2>
+
+        <p className="font-vt text-xl text-[#c0b8dd] mb-4 leading-snug">
+          Timer tetap berjalan saat kamu berpindah ke <strong className="text-[#f4f1ea]">Peta Dungeon</strong>,{' '}
+          <strong className="text-[#f4f1ea]">Grimoire</strong>, atau <strong className="text-[#f4f1ea]">Ulasan Harian</strong>.
+          Hanya menit fokus nyata yang tercatat!
+        </p>
+
+        {/* Focus vs Break Mode Switcher */}
+        <div className="grid grid-cols-2 gap-2 mb-4">
+          <button
+            type="button"
+            onClick={() => handleSwitchPomoMode('focus')}
+            aria-pressed={pomodoro.mode === 'focus'}
+            className={`pixel-btn py-2 font-pixel text-[10px] ${
+              pomodoro.mode === 'focus'
+                ? 'bg-[#38d864] text-[#0d0a1a]'
+                : 'bg-[#16112b] text-[#c0b8dd]'
+            }`}
+          >
+            🔥 Mode Fokus
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchPomoMode('break')}
+            aria-pressed={pomodoro.mode === 'break'}
+            className={`pixel-btn py-2 font-pixel text-[10px] ${
+              pomodoro.mode === 'break'
+                ? 'bg-[#3ac5eb] text-[#0d0a1a]'
+                : 'bg-[#16112b] text-[#c0b8dd]'
+            }`}
+          >
+            ☕ Istirahat
+          </button>
+        </div>
+
+        {/* Topic for Pomodoro */}
+        <div className="mb-4">
+          <label
+            htmlFor="pomo-topic-select"
+            className="block font-pixel text-[10px] text-[#3ac5eb] mb-1.5"
+          >
+            TOPIK FOKUS POMODORO
+          </label>
+          <select
+            id="pomo-topic-select"
+            value={pomodoro.topicId}
+            disabled={pomoPaused}
+            onChange={(e) => {
+              const nextTopic = e.target.value;
+              if (pomoRunning) {
+                startPomodoro({ topicId: nextTopic });
+              } else {
+                resetPomodoro({
+                  mode: pomodoro.mode,
+                  targetMinutes: pomodoro.targetMinutes,
+                  topicId: nextTopic,
+                });
+              }
+            }}
+            className="w-full bg-[#0d0a1a] border-2 border-[#5c4e99] focus:border-[#3ac5eb] px-3 py-2 font-vt text-xl text-[#f4f1ea] outline-none disabled:opacity-60"
+          >
+            {ALL_FLOORS_WITH_DLC.map((floor) => (
+              <optgroup key={floor.id} label={floor.shortTitle}>
+                {floor.topics.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    #{t.number} {t.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+
+        {/* Duration Presets */}
+        <div className="mb-4">
+          <div className="font-pixel text-[10px] text-[#f5b935] mb-1.5">
+            PILIH DURASI {pomodoro.mode === 'break' ? 'ISTIRAHAT' : 'FOKUS'}
+          </div>
+          <div className="grid grid-cols-4 gap-2">
+            {(pomodoro.mode === 'break' ? [5, 10, 15, 20] : [15, 25, 45, 60]).map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                onClick={() => handleSelectPomoPreset(mins)}
+                className={`pixel-btn py-2 font-pixel text-[10px] ${
+                  pomodoro.targetMinutes === mins
+                    ? 'bg-[#3ac5eb] text-[#0d0a1a]'
+                    : 'bg-[#16112b] text-[#f4f1ea]'
+                }`}
+              >
+                {mins} MNT
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Big Pixel Countdown Display */}
+        <div className="bg-[#0d0a1a] border-2 border-[#3ac5eb] p-4 mb-4 flex flex-col items-center">
+          <div className="flex items-center gap-3">
+            <PixelTimerSprite size={36} />
+            <span
+              data-testid="pomodoro-clock"
+              className="font-pixel text-2xl sm:text-3xl text-[#f4f1ea] tracking-wider tabular-nums"
+            >
+              {pomoMM}:{pomoSS}
+            </span>
+          </div>
+          <div className="w-full h-3 bg-[#16112b] border border-[#5c4e99] mt-3 overflow-hidden">
+            <div
+              className="h-full bg-[#3ac5eb] transition-[width] duration-300"
+              style={{ width: `${pomoProgressPct}%` }}
+            />
+          </div>
+          <div className="font-vt text-lg text-[#c0b8dd] mt-1.5 text-center tabular-nums">
+            {pomoRunning
+              ? `Sedang ${pomodoro.mode === 'break' ? 'istirahat' : 'fokus'} (${elapsedWholeMinutes} mnt terlewati) · Bebas buka halaman belajar lain!`
+              : pomoPaused
+              ? `Timer dijeda pada ${elapsedWholeMinutes} menit terlewati. Lanjutkan atau catat sekarang.`
+              : 'Siap memulai sesi fokus Pomodoro.'}
+          </div>
+        </div>
+      </div>
+
+      {/* Pomodoro Action Buttons (Honest Anti-Exploit Logging) */}
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              playClick();
+              if (pomoRunning) {
+                pausePomodoro();
+              } else {
+                startPomodoro({
+                  topicId: pomodoro.topicId,
+                  targetMinutes: pomodoro.targetMinutes,
+                  mode: pomodoro.mode,
+                });
+              }
+            }}
+            className={`pixel-btn py-2.5 font-pixel text-xs ${
+              pomoRunning
+                ? 'bg-[#f5b935] text-[#0d0a1a]'
+                : 'bg-[#38d864] text-[#0d0a1a]'
+            }`}
+          >
+            {pomoRunning ? 'Jeda Timer' : pomoPaused ? 'Lanjutkan' : 'Mulai Pomodoro'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              playClick();
+              resetPomodoro({
+                mode: pomodoro.mode,
+                targetMinutes: pomodoro.targetMinutes,
+                topicId: pomodoro.topicId,
+              });
+            }}
+            className="pixel-btn py-2.5 bg-[#16112b] text-[#f4f1ea] font-pixel text-xs"
+          >
+            Reset
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="pomodoro-log-elapsed-btn"
+          disabled={pomodoro.mode === 'break' || elapsedWholeMinutes < 1}
+          onClick={handleLogPomodoroSession}
+          className="w-full pixel-btn py-2.5 bg-[#132924] text-[#38d864] border-[#38d864] font-vt text-lg"
+        >
+          {pomodoro.mode === 'break'
+            ? 'Mode Istirahat (Tidak dicatat sebagai jam belajar)'
+            : elapsedWholeMinutes >= 1
+            ? `✓ Catat Sesi Pomodoro (${elapsedWholeMinutes} menit terlewati)`
+            : '✓ Catat Sesi Pomodoro (Aktif setelah ≥ 1 menit fokus)'}
+        </button>
+      </div>
+    </section>
+  );
+});
+CampPomodoroPanel.displayName = 'CampPomodoroPanel';
 
 export const CampPage: React.FC = () => {
   const studySessions = useGameStore((s) => s.studySessions);
@@ -20,12 +307,14 @@ export const CampPage: React.FC = () => {
   const completedRooms = useGameStore((s) => s.completedRooms);
   const streak = useGameStore((s) => s.streak);
   const lastActiveDate = useGameStore((s) => s.lastActiveDate);
+  const streakShield = useGameStore((s) => s.streakShield);
+  const relics = useGameStore((s) => s.relics);
   const logStudySession = useGameStore((s) => s.logStudySession);
   const deleteStudySession = useGameStore((s) => s.deleteStudySession);
   const setWeeklyTargetHours = useGameStore((s) => s.setWeeklyTargetHours);
   const setView = useGameStore((s) => s.setView);
 
-  const { playClick, playDefeat, playLevelUp } = useSound();
+  const { playClick, playLevelUp } = useSound();
 
   // Form state ("Catat sesi")
   const [selectedTopicId, setSelectedTopicId] = useState<string>('topic-1');
@@ -34,57 +323,25 @@ export const CampPage: React.FC = () => {
   const [sessionNote, setSessionNote] = useState<string>('');
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
 
+  const handlePomodoroFeedback = useCallback((msg: string) => {
+    setFeedbackBanner(msg);
+  }, []);
+
   // Weekly target editor state
   const [targetDraft, setTargetDraft] = useState<string>(String(weeklyTargetHours));
   useEffect(() => {
     setTargetDraft(String(weeklyTargetHours));
   }, [weeklyTargetHours]);
 
-  // Pixel Pomodoro Timer state
-  const [pomoMinutesPreset, setPomoMinutesPreset] = useState<number>(25);
-  const [pomoSecondsLeft, setPomoSecondsLeft] = useState<number>(25 * 60);
-  const [pomoRunning, setPomoRunning] = useState<boolean>(false);
-  const [pomoTopicId, setPomoTopicId] = useState<string>('topic-1');
+  const todayKey = getLocalDateKey();
+  const currentWeekKey = getWeekStartDateKey(todayKey);
+  const relicEffects = useMemo(() => getActiveRelicEffects(relics), [relics]);
+  const activeStreak = getDisplayStreak(streak, lastActiveDate, todayKey, {
+    lastShieldUsedWeek: streakShield?.lastUsedWeek ?? null,
+    relicShieldEnabled: relicEffects.streakShieldEnabled,
+  });
+  const shieldAvailableThisWeek = streakShield?.lastUsedWeek !== currentWeekKey;
 
-  const completePomodoroSession = (minutesLogged: number, topicId: string) => {
-    const result = logStudySession({
-      topicId,
-      durationMinutes: minutesLogged,
-      date: getLocalDateKey(),
-      note: `Sesi Pomodoro (${minutesLogged} menit)`,
-      source: 'pomodoro',
-    });
-    if (result.bonusXPAwarded > 0) {
-      playLevelUp();
-      setFeedbackBanner(
-        `Pomodoro selesai (+${minutesLogged} menit)! Target mingguan tercapai — kamu meraih BONUS +${result.bonusXPAwarded} XP!`
-      );
-    } else {
-      playDefeat();
-      setFeedbackBanner(
-        `Pomodoro selesai! Sesi fokus ${minutesLogged} menit telah otomatis dicatat ke jurnal.`
-      );
-    }
-  };
-
-  useEffect(() => {
-    if (!pomoRunning) return undefined;
-    const interval = window.setInterval(() => {
-      setPomoSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          setPomoRunning(false);
-          completePomodoroSession(pomoMinutesPreset, pomoTopicId);
-          return pomoMinutesPreset * 60;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [pomoRunning, pomoMinutesPreset, pomoTopicId]);
-
-  const activeStreak = getDisplayStreak(streak, lastActiveDate);
-  const currentWeekKey = getWeekStartDateKey(new Date());
   const eightWeekBuckets = useMemo(
     () => getLast8WeeksBuckets(studySessions, new Date()),
     [studySessions]
@@ -120,10 +377,12 @@ export const CampPage: React.FC = () => {
     if (result.bonusXPAwarded > 0) {
       playLevelUp();
       setFeedbackBanner(
-        `Sesi ${cleanMinutes} menit tercatat! Target mingguan tercapai — kamu mendapat BONUS +${result.bonusXPAwarded} XP!`
+        `Sesi ${cleanMinutes} menit tercatat! Target minggu berjalan tercapai — BONUS +${result.bonusXPAwarded} XP!`
       );
     } else {
-      setFeedbackBanner(`Sesi belajar ${cleanMinutes} menit (${(cleanMinutes / 60).toFixed(1)} jam) berhasil dicatat!`);
+      setFeedbackBanner(
+        `Sesi belajar ${cleanMinutes} menit (${(cleanMinutes / 60).toFixed(1)} jam) berhasil dicatat!`
+      );
     }
   };
 
@@ -135,28 +394,12 @@ export const CampPage: React.FC = () => {
       setTargetDraft(String(weeklyTargetHours));
       return;
     }
-    const res = setWeeklyTargetHours(parsed);
-    if (res.bonusXPAwarded > 0) {
-      playLevelUp();
-      setFeedbackBanner(
-        `Target mingguan diperbarui menjadi ${parsed} jam! Target minggu ini terpenuhi (+${res.bonusXPAwarded} XP)!`
-      );
-    } else {
-      setFeedbackBanner(`Target belajar mingguan disimpan: ${Math.min(60, Math.max(1, parsed))} jam/minggu.`);
-    }
+    const clamped = Math.min(60, Math.max(1, Math.round(parsed * 10) / 10));
+    setWeeklyTargetHours(clamped);
+    setFeedbackBanner(
+      `Target belajar mingguan disimpan: ${clamped} jam/minggu. Bonus XP mingguan hanya diberikan saat mencatat sesi baru pada minggu berjalan.`
+    );
   };
-
-  const handleSelectPomoPreset = (mins: number) => {
-    playClick();
-    setPomoRunning(false);
-    setPomoMinutesPreset(mins);
-    setPomoSecondsLeft(mins * 60);
-  };
-
-  const pomoMM = String(Math.floor(pomoSecondsLeft / 60)).padStart(2, '0');
-  const pomoSS = String(pomoSecondsLeft % 60).padStart(2, '0');
-  const pomoTotalSecs = Math.max(1, pomoMinutesPreset * 60);
-  const pomoProgressPct = Math.round(((pomoTotalSecs - pomoSecondsLeft) / pomoTotalSecs) * 100);
 
   // SVG Chart dimensions & scaling
   const maxChartHours = useMemo(() => {
@@ -165,7 +408,7 @@ export const CampPage: React.FC = () => {
   }, [eightWeekBuckets, weeklyTargetHours]);
 
   const getTopicName = (id: string) => {
-    const found = ALL_TOPICS.find((t) => t.id === id);
+    const found = ALL_TOPICS_WITH_DLC.find((t) => t.id === id);
     return found ? `#${found.number} ${found.name}` : id;
   };
 
@@ -182,21 +425,21 @@ export const CampPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setFeedbackBanner(null)}
-            className="pixel-btn px-2.5 py-1 bg-[#120d26] text-[#f4f1ea] font-pixel text-[9px]"
+            className="pixel-btn px-2.5 py-1 bg-[#120d26] text-[#f4f1ea] font-pixel text-[10px]"
           >
             TUTUP
           </button>
         </div>
       )}
 
-      {/* Section 1: Campfire Centerpiece, This Week's Progress, Target Editor & Streak */}
+      {/* Section 1: Campfire Centerpiece, This Week's Progress, Target Editor & Weekly Streak Shield */}
       <section aria-label="Perkemahan Api Unggun dan Progres Mingguan" className="pixel-box-gold p-4 sm:p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           {/* Left: Growing Pixel Campfire */}
           <div className="flex flex-col sm:flex-row items-center gap-5 bg-[#120d26] border-2 border-[#f5b935] p-4 sm:p-5 shrink-0">
             <div className="w-24 h-24 bg-[#0d0a1a] border-2 border-[#5c4e99] flex items-center justify-center relative shrink-0">
               <CampfireSprite stage={campfireInfo.stage} size={80} />
-              <span className="absolute -bottom-2.5 px-2 py-0.5 bg-[#0d0a1a] border border-[#f5b935] font-pixel text-[8px] text-[#f5b935]">
+              <span className="absolute -bottom-2.5 px-2 py-0.5 bg-[#0d0a1a] border border-[#f5b935] font-pixel text-[10px] text-[#f5b935]">
                 TAHAP {campfireInfo.stage}/4
               </span>
             </div>
@@ -207,10 +450,10 @@ export const CampPage: React.FC = () => {
               <h1 className="font-pixel text-sm sm:text-base text-[#f4f1ea]">
                 {campfireInfo.name}
               </h1>
-              <p className="font-vt text-lg sm:text-xl text-[#b3aad1] mt-1 leading-snug">
+              <p className="font-vt text-lg sm:text-xl text-[#c0b8dd] mt-1 leading-snug">
                 {campfireInfo.description}
               </p>
-              <div className="mt-2 inline-flex items-center gap-2 bg-[#0d0a1a] border border-[#38d864] px-2.5 py-1 font-vt text-lg text-[#38d864] tabular-nums">
+              <div className="mt-2 inline-flex flex-wrap items-center gap-2 bg-[#0d0a1a] border border-[#38d864] px-2.5 py-1 font-vt text-lg text-[#38d864] tabular-nums">
                 <span>Streak Harian: {activeStreak} hari</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-[#f5b935]">
@@ -220,7 +463,7 @@ export const CampPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Weekly Progress Bar + Editable Weekly Target */}
+          {/* Right: Weekly Progress Bar + Editable Weekly Target + Weekly Streak Shield */}
           <div className="flex-1 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
               <div>
@@ -234,7 +477,7 @@ export const CampPage: React.FC = () => {
               </div>
 
               <div
-                className={`px-3 py-1.5 border-2 font-pixel text-[9px] ${
+                className={`px-3 py-1.5 border-2 font-pixel text-[10px] ${
                   bonusClaimedThisWeek
                     ? 'bg-[#0a1714] border-[#38d864] text-[#38d864]'
                     : 'bg-[#120d26] border-[#f5b935] text-[#f5b935]'
@@ -256,7 +499,7 @@ export const CampPage: React.FC = () => {
               aria-label="Progres jam belajar minggu ini terhadap target mingguan"
             >
               <div
-                className="h-full transition-all duration-300"
+                className="h-full transition-[width] duration-300"
                 style={{
                   width: `${campfireInfo.percent}%`,
                   background:
@@ -270,37 +513,75 @@ export const CampPage: React.FC = () => {
               </span>
             </div>
 
-            {/* Editable Weekly Target Form */}
+            {/* Editable Weekly Target Form + Honest Bonus XP Rule */}
             <form
               onSubmit={handleTargetSave}
-              className="bg-[#120d26] border-2 border-[#5c4e99] p-3 flex flex-wrap items-center justify-between gap-3"
+              className="bg-[#120d26] border-2 border-[#5c4e99] p-3 space-y-2"
             >
-              <label
-                htmlFor="weekly-target-input"
-                className="font-vt text-lg sm:text-xl text-[#b3aad1]"
-              >
-                Target Belajar Mingguan (Default: 9 jam/minggu):
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="weekly-target-input"
-                  type="number"
-                  min={1}
-                  max={60}
-                  step={0.5}
-                  value={targetDraft}
-                  onChange={(e) => setTargetDraft(e.target.value)}
-                  className="w-20 bg-[#0d0a1a] border-2 border-[#f5b935] px-2.5 py-1 font-vt text-xl text-[#f4f1ea] text-center tabular-nums"
-                />
-                <span className="font-vt text-lg text-[#f5b935]">jam</span>
-                <button
-                  type="submit"
-                  className="pixel-btn px-3 py-1.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[9px]"
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label
+                  htmlFor="weekly-target-input"
+                  className="font-vt text-lg sm:text-xl text-[#c0b8dd]"
                 >
-                  Ubah Target
-                </button>
+                  Target Belajar Mingguan (Default: 9 jam/minggu):
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="weekly-target-input"
+                    type="number"
+                    min={1}
+                    max={60}
+                    step={0.5}
+                    value={targetDraft}
+                    onChange={(e) => setTargetDraft(e.target.value)}
+                    className="w-20 bg-[#0d0a1a] border-2 border-[#f5b935] px-2.5 py-1 font-vt text-xl text-[#f4f1ea] text-center tabular-nums"
+                  />
+                  <span className="font-vt text-lg text-[#f5b935]">jam</span>
+                  <button
+                    type="submit"
+                    className="pixel-btn px-3 py-1.5 bg-[#f5b935] text-[#0d0a1a] font-pixel text-[10px]"
+                  >
+                    Ubah Target
+                  </button>
+                </div>
               </div>
+              <p className="font-vt text-base text-[#a8b3cf] leading-snug">
+                Aturan jujur Bonus Mingguan (+{WEEKLY_BONUS_XP} XP): hanya diberikan 1× per minggu untuk sesi pada{' '}
+                <strong className="text-[#f4f1ea]">minggu berjalan (7 hari terakhir)</strong>; menurunkan target tidak memicu bonus retroaktif.
+              </p>
             </form>
+
+            {/* Weekly Streak Shield Status */}
+            <div
+              data-testid="camp-streak-shield-card"
+              className={`border-2 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                shieldAvailableThisWeek
+                  ? 'bg-[#0a1714] border-[#38d864]'
+                  : 'bg-[#16112b] border-[#f5b935]'
+              }`}
+            >
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-pixel text-[10px] text-[#3ac5eb]">
+                    🛡 PERISAI STREAK MINGGUAN
+                  </span>
+                  <span
+                    className={`font-pixel text-[10px] px-2 py-0.5 border ${
+                      shieldAvailableThisWeek
+                        ? 'bg-[#0d0a1a] text-[#38d864] border-[#38d864]'
+                        : 'bg-[#0d0a1a] text-[#f5b935] border-[#f5b935]'
+                    }`}
+                  >
+                    {shieldAvailableThisWeek ? 'SIAGA MINGGU INI' : 'TERPAKAI (RESET SENIN)'}
+                  </span>
+                </div>
+                <p className="font-vt text-base text-[#c0b8dd] leading-snug">
+                  {relicEffects.streakShieldEnabled
+                    ? 'Relik Perisai Aktif! Melindungi jeda belajar hingga 2 hari bolong (1×/minggu, mulai streak ≥ 1 hari).'
+                    : 'Melindungi 1 hari bolong secara otomatis (1×/minggu jika streak ≥ 2 hari). Raih Relik Lantai 5 untuk memperluas perlindungan hingga 2 hari!'}
+                </p>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -577,8 +858,8 @@ export const CampPage: React.FC = () => {
                 onChange={(e) => setSelectedTopicId(e.target.value)}
                 className="w-full bg-[#0d0a1a] border-2 border-[#5c4e99] focus:border-[#38d864] px-3 py-2 font-vt text-xl text-[#f4f1ea] outline-none"
               >
-                {FLOORS.map((floor) => (
-                  <optgroup key={floor.id} label={`Lantai ${floor.id}: ${floor.name}`}>
+                {ALL_FLOORS_WITH_DLC.map((floor) => (
+                  <optgroup key={floor.id} label={floor.shortTitle}>
                     {floor.topics.map((t) => (
                       <option key={t.id} value={t.id}>
                         #{t.number} {t.name} ({t.weeks.min}-{t.weeks.max} mgg)
@@ -609,7 +890,7 @@ export const CampPage: React.FC = () => {
                     className={`pixel-btn px-2.5 py-1 font-vt text-lg ${
                       durationMinutes === presetMins
                         ? 'bg-[#f5b935] text-[#0d0a1a] font-bold'
-                        : 'bg-[#16112b] text-[#b3aad1]'
+                        : 'bg-[#16112b] text-[#c0b8dd]'
                     }`}
                   >
                     {presetMins} mnt ({presetMins / 60}j)
@@ -648,7 +929,7 @@ export const CampPage: React.FC = () => {
             <div>
               <label
                 htmlFor="camp-note-input"
-                className="block font-pixel text-[10px] text-[#b3aad1] mb-1.5"
+                className="block font-pixel text-[10px] text-[#c0b8dd] mb-1.5"
               >
                 CATATAN SINGKAT (OPSIONAL)
               </label>
@@ -672,141 +953,8 @@ export const CampPage: React.FC = () => {
           </form>
         </section>
 
-        {/* Right: Optional Pixel Pomodoro Timer */}
-        <section
-          aria-label="Timer Fokus Pixel Pomodoro"
-          className="pixel-box p-4 sm:p-6 flex flex-col justify-between"
-        >
-          <div>
-            <div className="font-pixel text-[10px] text-[#3ac5eb] mb-1">
-              TIMER FOKUS OTOMATIS (OPSIONAL)
-            </div>
-            <h2 className="font-pixel text-xs sm:text-sm text-[#f5b935] border-b-2 border-[#3a306e] pb-3 mb-4">
-              PIXEL POMODORO TIMER
-            </h2>
-
-            <p className="font-vt text-xl text-[#b3aad1] mb-4 leading-snug">
-              Nyalakan timer fokus saat belajar. Ketika waktu habis, sesi belajar akan{' '}
-              <strong className="text-[#f4f1ea]">otomatis dicatat</strong> ke progres mingguanmu!
-            </p>
-
-            {/* Topic for Pomodoro */}
-            <div className="mb-4">
-              <label
-                htmlFor="pomo-topic-select"
-                className="block font-pixel text-[10px] text-[#3ac5eb] mb-1.5"
-              >
-                TOPIK FOKUS POMODORO
-              </label>
-              <select
-                id="pomo-topic-select"
-                value={pomoTopicId}
-                onChange={(e) => setPomoTopicId(e.target.value)}
-                className="w-full bg-[#0d0a1a] border-2 border-[#5c4e99] focus:border-[#3ac5eb] px-3 py-2 font-vt text-xl text-[#f4f1ea] outline-none"
-              >
-                {FLOORS.map((floor) => (
-                  <optgroup key={floor.id} label={`Lantai ${floor.id}: ${floor.name}`}>
-                    {floor.topics.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        #{t.number} {t.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </div>
-
-            {/* Duration Presets */}
-            <div className="mb-4">
-              <div className="font-pixel text-[10px] text-[#f5b935] mb-1.5">
-                PILIH DURASI POMODORO
-              </div>
-              <div className="grid grid-cols-4 gap-2">
-                {[15, 25, 45, 60].map((mins) => (
-                  <button
-                    key={mins}
-                    type="button"
-                    onClick={() => handleSelectPomoPreset(mins)}
-                    className={`pixel-btn py-2 font-pixel text-[10px] ${
-                      pomoMinutesPreset === mins
-                        ? 'bg-[#3ac5eb] text-[#0d0a1a]'
-                        : 'bg-[#16112b] text-[#f4f1ea]'
-                    }`}
-                  >
-                    {mins} MNT
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Big Pixel Countdown Display */}
-            <div className="bg-[#0d0a1a] border-2 border-[#3ac5eb] p-4 mb-4 flex flex-col items-center">
-              <div className="flex items-center gap-3">
-                <PixelTimerSprite size={36} />
-                <span
-                  data-testid="pomodoro-clock"
-                  className="font-pixel text-2xl sm:text-3xl text-[#f4f1ea] tracking-wider tabular-nums"
-                >
-                  {pomoMM}:{pomoSS}
-                </span>
-              </div>
-              <div className="w-full h-3 bg-[#16112b] border border-[#5c4e99] mt-3 overflow-hidden">
-                <div
-                  className="h-full bg-[#3ac5eb] transition-all duration-300"
-                  style={{ width: `${pomoProgressPct}%` }}
-                />
-              </div>
-              <div className="font-vt text-lg text-[#b3aad1] mt-1.5">
-                {pomoRunning
-                  ? 'Sedang fokus belajar... Jangan tutup tab ini.'
-                  : 'Siap memulai sesi fokus Pomodoro.'}
-              </div>
-            </div>
-          </div>
-
-          {/* Pomodoro Action Buttons */}
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  playClick();
-                  setPomoRunning((r) => !r);
-                }}
-                className={`pixel-btn py-2.5 font-pixel text-xs ${
-                  pomoRunning
-                    ? 'bg-[#f5b935] text-[#0d0a1a]'
-                    : 'bg-[#38d864] text-[#0d0a1a]'
-                }`}
-              >
-                {pomoRunning ? 'Jeda Timer' : 'Mulai Pomodoro'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  playClick();
-                  setPomoRunning(false);
-                  setPomoSecondsLeft(pomoMinutesPreset * 60);
-                }}
-                className="pixel-btn py-2.5 bg-[#16112b] text-[#f4f1ea] font-pixel text-xs"
-              >
-                Reset
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setPomoRunning(false);
-                setPomoSecondsLeft(pomoMinutesPreset * 60);
-                completePomodoroSession(pomoMinutesPreset, pomoTopicId);
-              }}
-              className="w-full pixel-btn py-2 bg-[#291324] text-[#f5b935] font-vt text-lg"
-            >
-              ✓ Selesaikan &amp; Catat Sesi Pomodoro Sekarang ({pomoMinutesPreset} menit)
-            </button>
-          </div>
-        </section>
+        {/* Right: Isolated Global Pixel Pomodoro Timer (owns 1s interval so CampPage never re-renders/sec) */}
+        <CampPomodoroPanel onFeedback={handlePomodoroFeedback} />
       </div>
 
       {/* Section 4: Recent Logged Study Sessions & Save Backup Shortcut */}
@@ -816,7 +964,7 @@ export const CampPage: React.FC = () => {
             <h2 className="font-pixel text-xs sm:text-sm text-[#f5b935]">
               LOG RIWAYAT SESI BELAJAR TERBARU
             </h2>
-            <p className="font-vt text-lg text-[#b3aad1]">
+            <p className="font-vt text-lg text-[#c0b8dd]">
               Seluruh sesi tersimpan otomatis di perangkat ini dan ikut disertakan saat Ekspor JSON.
             </p>
           </div>
@@ -833,7 +981,7 @@ export const CampPage: React.FC = () => {
         </div>
 
         {studySessions.length === 0 ? (
-          <div className="bg-[#120d26] border-2 border-[#5c4e99] p-4 font-vt text-xl text-[#b3aad1]">
+          <div className="bg-[#120d26] border-2 border-[#5c4e99] p-4 font-vt text-xl text-[#c0b8dd]">
             Belum ada sesi belajar yang dicatat. Gunakan formulir <strong>Catat Sesi Belajar</strong>{' '}
             atau <strong>Pixel Pomodoro Timer</strong> di atas untuk menyalakan api unggunmu!
           </div>
@@ -842,12 +990,12 @@ export const CampPage: React.FC = () => {
             {studySessions.slice(0, 15).map((ses) => (
               <div
                 key={ses.id}
-                className="bg-[#120d26] border-2 border-[#5c4e99] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                className="perf-contain-card bg-[#120d26] border-2 border-[#5c4e99] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
               >
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`font-pixel text-[8px] px-1.5 py-0.5 border ${
+                      className={`font-pixel text-[10px] px-1.5 py-0.5 border ${
                         ses.source === 'pomodoro'
                           ? 'bg-[#0d1b2a] border-[#3ac5eb] text-[#3ac5eb]'
                           : 'bg-[#0a1714] border-[#38d864] text-[#38d864]'
@@ -859,7 +1007,7 @@ export const CampPage: React.FC = () => {
                       {getTopicName(ses.topicId)}
                     </span>
                   </div>
-                  <div className="font-vt text-lg text-[#b3aad1] mt-0.5">
+                  <div className="font-vt text-lg text-[#c0b8dd] mt-0.5">
                     Tanggal: <strong className="text-[#f4f1ea]">{ses.date}</strong> · Durasi:{' '}
                     <strong className="text-[#f5b935]">
                       {ses.durationMinutes} menit ({(ses.durationMinutes / 60).toFixed(1)} jam)
@@ -874,7 +1022,7 @@ export const CampPage: React.FC = () => {
                     deleteStudySession(ses.id);
                   }}
                   aria-label={`Hapus sesi belajar ${getTopicName(ses.topicId)} tanggal ${ses.date}`}
-                  className="pixel-btn px-2.5 py-1 bg-[#291324] text-[#e83b47] font-pixel text-[9px] self-start sm:self-center shrink-0"
+                  className="pixel-btn px-2.5 py-1 bg-[#291324] text-[#ff6b7a] border-[#e83b47] font-pixel text-[10px] self-start sm:self-center shrink-0"
                 >
                   Hapus
                 </button>

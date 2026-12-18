@@ -4,10 +4,11 @@ import {
   playLeadVoice,
   playPercussionVoice,
 } from './instruments';
-import { MusicTrackDefinition, noteToFreq } from './musicTracks';
+import { noteToFreq } from './musicTracks';
+import type { MusicTrackDefinition } from './musicTracks';
 
-const LOOKAHEAD_INTERVAL_MS = 50;
-const SCHEDULE_AHEAD_TIME_SEC = 0.14;
+export const LOOKAHEAD_INTERVAL_MS = 75;
+export const SCHEDULE_AHEAD_TIME_SEC = 0.22;
 
 /**
  * Counts how many consecutive steps a note is held via '~' ties starting at `stepIndex`.
@@ -31,6 +32,10 @@ export class ChiptuneTrackSequencer {
   private ctx: AudioContext;
   private track: MusicTrackDefinition;
   private trackGain: GainNode;
+  private leadFilter: BiquadFilterNode;
+  private harmonyFilter: BiquadFilterNode;
+  private bassFilter: BiquadFilterNode;
+  private percFilter: BiquadFilterNode;
   private currentStep: number;
   private nextNoteTime: number;
   private timerId: ReturnType<typeof setInterval> | null = null;
@@ -46,11 +51,37 @@ export class ChiptuneTrackSequencer {
     this.ctx = ctx;
     this.track = track;
     this.currentStep = initialStep % Math.max(1, track.lead.length);
-    this.nextNoteTime = ctx.currentTime + 0.03;
+    const now = ctx.currentTime;
+    this.nextNoteTime = now + 0.03;
 
     this.trackGain = ctx.createGain();
-    this.trackGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    this.trackGain.gain.setValueAtTime(0.0001, now);
     this.trackGain.connect(masterDestination);
+
+    // 4 persistent per-channel BiquadFilterNode buses (0 per-note filter allocations!)
+    this.leadFilter = ctx.createBiquadFilter();
+    this.leadFilter.type = 'lowpass';
+    this.leadFilter.frequency.setValueAtTime(track.leadCutoff ?? 3200, now);
+    this.leadFilter.Q.setValueAtTime(0.7, now);
+    this.leadFilter.connect(this.trackGain);
+
+    this.harmonyFilter = ctx.createBiquadFilter();
+    this.harmonyFilter.type = 'lowpass';
+    this.harmonyFilter.frequency.setValueAtTime(track.harmonyCutoff ?? 2400, now);
+    this.harmonyFilter.Q.setValueAtTime(0.7, now);
+    this.harmonyFilter.connect(this.trackGain);
+
+    this.bassFilter = ctx.createBiquadFilter();
+    this.bassFilter.type = 'lowpass';
+    this.bassFilter.frequency.setValueAtTime(950, now);
+    this.bassFilter.Q.setValueAtTime(0.7, now);
+    this.bassFilter.connect(this.trackGain);
+
+    this.percFilter = ctx.createBiquadFilter();
+    this.percFilter.type = 'highpass';
+    this.percFilter.frequency.setValueAtTime(2200, now);
+    this.percFilter.Q.setValueAtTime(0.7, now);
+    this.percFilter.connect(this.trackGain);
   }
 
   public getStep(): number {
@@ -80,6 +111,29 @@ export class ChiptuneTrackSequencer {
     this.timerId = setInterval(() => {
       this.scheduleAhead();
     }, LOOKAHEAD_INTERVAL_MS);
+  }
+
+  /**
+   * Temporarily pauses scheduling (e.g. when browser tab is hidden) while keeping step position.
+   */
+  public pause(): void {
+    if (!this.running) return;
+    if (this.timerId !== null) {
+      clearInterval(this.timerId);
+      this.timerId = null;
+    }
+    this.running = false;
+    const now = this.ctx.currentTime;
+    try {
+      this.trackGain.gain.cancelScheduledValues(now);
+      this.trackGain.gain.setValueAtTime(0.0001, now);
+    } catch {
+      // Ignore gain errors
+    }
+  }
+
+  public resume(fadeInSec = 0.25): void {
+    this.start(fadeInSec);
   }
 
   public fadeOutAndDispose(fadeOutSec = 0.4, onDisposed?: (lastStep: number) => void): void {
@@ -116,10 +170,18 @@ export class ChiptuneTrackSequencer {
       this.cleanupTimerId = null;
     }
     this.running = false;
-    try {
-      this.trackGain.disconnect();
-    } catch {
-      // Ignore disconnect errors
+    for (const node of [
+      this.leadFilter,
+      this.harmonyFilter,
+      this.bassFilter,
+      this.percFilter,
+      this.trackGain,
+    ]) {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
     }
   }
 
@@ -130,8 +192,11 @@ export class ChiptuneTrackSequencer {
 
   private scheduleAhead(): void {
     if (!this.running) return;
-    if (this.ctx.state === 'suspended') {
-      // Keep nextNoteTime aligned with currentTime while suspended so it doesn't burst when resumed
+    if (
+      this.ctx.state === 'suspended' ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
+      // Keep nextNoteTime aligned with currentTime while suspended/hidden so it doesn't burst when resumed
       this.nextNoteTime = this.ctx.currentTime + 0.03;
       return;
     }
@@ -140,7 +205,7 @@ export class ChiptuneTrackSequencer {
     const totalSteps = this.track.lead.length;
 
     // Guard against huge time jumps (e.g. background tab throttling)
-    if (this.nextNoteTime < this.ctx.currentTime - 0.25) {
+    if (this.nextNoteTime < this.ctx.currentTime - 0.3) {
       this.nextNoteTime = this.ctx.currentTime + 0.02;
     }
 
@@ -165,52 +230,57 @@ export class ChiptuneTrackSequencer {
       bassVolume,
       percussionVolume,
       leadCutoff,
+      harmonyCutoff,
     } = this.track;
 
-    // 1. Lead Channel
+    // 1. Lead Channel (routed into persistent leadFilter bus)
     const leadCell = lead[stepIndex];
     const leadFreq = noteToFreq(leadCell);
     if (leadFreq !== null) {
       const tied = countTiedSteps(lead, stepIndex);
-      playLeadVoice(this.ctx, this.trackGain, {
+      playLeadVoice(this.ctx, this.leadFilter, {
         freq: leadFreq,
         startTime,
         duration: stepDur * tied * 0.94,
         waveform: leadWaveform,
         volume: leadVolume,
         cutoffFreq: leadCutoff,
+        skipFilter: true,
       });
     }
 
-    // 2. Harmony / Arpeggio Channel
+    // 2. Harmony / Arpeggio Channel (routed into persistent harmonyFilter bus)
     const harmonyCell = harmony[stepIndex];
     const harmonyFreq = noteToFreq(harmonyCell);
     if (harmonyFreq !== null) {
       const tied = countTiedSteps(harmony, stepIndex);
-      playHarmonyVoice(this.ctx, this.trackGain, {
+      playHarmonyVoice(this.ctx, this.harmonyFilter, {
         freq: harmonyFreq,
         startTime,
         duration: stepDur * tied * 0.92,
         waveform: harmonyWaveform,
         volume: harmonyVolume,
+        cutoffFreq: harmonyCutoff,
+        skipFilter: true,
       });
     }
 
-    // 3. Bass Channel
+    // 3. Bass Channel (routed into persistent bassFilter bus)
     const bassCell = bass[stepIndex];
     const bassFreq = noteToFreq(bassCell);
     if (bassFreq !== null) {
       const tied = countTiedSteps(bass, stepIndex);
-      playBassVoice(this.ctx, this.trackGain, {
+      playBassVoice(this.ctx, this.bassFilter, {
         freq: bassFreq,
         startTime,
         duration: stepDur * tied * 0.9,
         waveform: bassWaveform,
         volume: bassVolume,
+        skipFilter: true,
       });
     }
 
-    // 4. Percussion Channel
+    // 4. Percussion Channel (tonal perc -> trackGain, noise perc -> persistent percFilter bus)
     const percCell = percussion[stepIndex];
     if (percCell) {
       playPercussionVoice(
@@ -218,7 +288,8 @@ export class ChiptuneTrackSequencer {
         this.trackGain,
         percCell,
         startTime,
-        percussionVolume
+        percussionVolume,
+        { noiseFilterBus: this.percFilter }
       );
     }
   }

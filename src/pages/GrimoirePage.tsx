@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
-import { FLOORS } from '../data/roadmap.js';
+import { m } from 'framer-motion';
+import { ALL_FLOORS_WITH_DLC, DLC_FLOOR, FLOORS } from '../data/roadmap';
 import { useGameStore } from '../store/useGameStore';
+import { useAllFloorContentsOnly } from '../game/contentLoader';
 import { getLocalDateKey } from '../game/campTracker';
 import { getDueReviewItems } from '../game/lessonEngine';
 import {
@@ -13,27 +14,36 @@ import {
   ShuffledOption,
   buildDojoQuestionSet,
   calculateQuestionWeight,
+  getActiveRelicEffects,
   getAllSpells,
+  getAvatarPerk,
   getSpellsByFloor,
 } from '../game/spellbookEngine';
 import { PixelLockSprite, PixelSwordSprite } from '../components/PixelSprites';
-import { useSound } from '../hooks/useSound.js';
+import { useSound } from '../hooks/useSound';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 
 export const GrimoirePage: React.FC = () => {
+  const allContentLoaded = useAllFloorContentsOnly();
+  const reduceMotion = useReducedMotion();
+
+  const avatarId = useGameStore((s) => s.avatarId);
+  const relics = useGameStore((s) => s.relics);
   const spellsUnlocked = useGameStore((s) => s.spellsUnlocked);
   const completedRooms = useGameStore((s) => s.completedRooms);
   const questionStats = useGameStore((s) => s.questionStats);
   const dojoDailyXP = useGameStore((s) => s.dojoDailyXP);
   const reviewQueue = useGameStore((s) => s.reviewQueue);
-  const reduceMotion = useGameStore((s) => s.reduceMotion);
   const openScrollViewer = useGameStore((s) => s.openScrollViewer);
   const awardDojoAnswerXP = useGameStore((s) => s.awardDojoAnswerXP);
+  const selectFloor = useGameStore((s) => s.selectFloor);
   const setView = useGameStore((s) => s.setView);
 
   const { playClick, playCast, playFizzle } = useSound();
 
   const [activeTab, setActiveTab] = useState<'grimoire' | 'dojo'>('grimoire');
-  const [equippedSpellId, setEquippedSpellId] = useState<string | null>(null);
+  // Brief visual/audio rune preview pulse (honest preview — does NOT fake persistent equipping)
+  const [pulsingSpellId, setPulsingSpellId] = useState<string | null>(null);
 
   // Dojo Latihan State
   const [dojoDeck, setDojoDeck] = useState<(PreparedBattleQuestion & { weight: number })[]>([]);
@@ -49,25 +59,46 @@ export const GrimoirePage: React.FC = () => {
     newWeight: number;
   } | null>(null);
 
-  const floor1Spells = useMemo(() => getSpellsByFloor(1), []);
-  const floor2Spells = useMemo(() => getSpellsByFloor(2), []);
-  const floor3Spells = useMemo(() => getSpellsByFloor(3), []);
-  const floor4Spells = useMemo(() => getSpellsByFloor(4), []);
-  const floor5Spells = useMemo(() => getSpellsByFloor(5), []);
-  const allSpells = useMemo(() => getAllSpells(), []);
+  const floor1Spells = useMemo(() => getSpellsByFloor(1), [allContentLoaded]);
+  const floor2Spells = useMemo(() => getSpellsByFloor(2), [allContentLoaded]);
+  const floor3Spells = useMemo(() => getSpellsByFloor(3), [allContentLoaded]);
+  const floor4Spells = useMemo(() => getSpellsByFloor(4), [allContentLoaded]);
+  const floor5Spells = useMemo(() => getSpellsByFloor(5), [allContentLoaded]);
+  const dlcSpells = useMemo(() => getSpellsByFloor(7), [allContentLoaded]);
+  const allCoreSpells = useMemo(() => getAllSpells(false), [allContentLoaded]);
+  const allSpellsWithDlc = useMemo(() => getAllSpells(true), [allContentLoaded]);
+
+  const avatarPerk = useMemo(() => getAvatarPerk(avatarId), [avatarId]);
+  const relicEffects = useMemo(() => getActiveRelicEffects(relics), [relics]);
 
   const todayKey = getLocalDateKey();
   const todayDojoXP = dojoDailyXP.date === todayKey ? dojoDailyXP.xp : 0;
   const dueReviewCount = useMemo(
     () => getDueReviewItems(reviewQueue, todayKey, 10).totalDueCount,
-    [reviewQueue, todayKey]
+    [reviewQueue, todayKey, allContentLoaded]
+  );
+
+  const unlockedCoreSpellCount = useMemo(
+    () =>
+      allCoreSpells.filter(
+        (s) => spellsUnlocked.includes(s.id) || completedRooms.includes(s.roadmapTopicId)
+      ).length,
+    [allCoreSpells, spellsUnlocked, completedRooms]
   );
 
   const defeatedSpellbookTopicsCount = useMemo(
     () =>
-      allSpells.filter((s) => completedRooms.includes(s.roadmapTopicId)).length,
-    [allSpells, completedRooms]
+      allSpellsWithDlc.filter((s) => completedRooms.includes(s.roadmapTopicId)).length,
+    [allSpellsWithDlc, completedRooms]
   );
+
+  const handleTestRune = (spellId: string) => {
+    playCast();
+    setPulsingSpellId(spellId);
+    window.setTimeout(() => {
+      setPulsingSpellId((curr) => (curr === spellId ? null : curr));
+    }, 600);
+  };
 
   const startDojoSession = () => {
     playClick();
@@ -120,13 +151,14 @@ export const GrimoirePage: React.FC = () => {
   };
 
   const renderSpellGroup = (
-    floorId: 1 | 2 | 3 | 4 | 5,
+    floorId: 1 | 2 | 3 | 4 | 5 | 7,
     groupTitle: string,
-    groupSubtitle: string,
     accentColor: string,
     spells: EnrichedSpell[]
   ) => {
-    const floorObj = FLOORS.find((f) => f.id === floorId);
+    const floorObj = ALL_FLOORS_WITH_DLC.find((f) => f.id === floorId);
+    const bossName = floorObj?.boss.name || `Bos Lantai ${floorId}`;
+    const monsterFamily = floorObj?.monsterFamily || `Monster Lantai ${floorId}`;
     const unlockedInGroup = spells.filter(
       (s) => spellsUnlocked.includes(s.id) || completedRooms.includes(s.roadmapTopicId)
     ).length;
@@ -143,15 +175,20 @@ export const GrimoirePage: React.FC = () => {
         >
           <div>
             <div className="font-pixel text-[10px]" style={{ color: accentColor }}>
-              KELOMPOK MANTRA LANTAI {floorId}
+              {floorId === 7
+                ? 'EKSPANSI OPSIONAL · MANTRA SAYAP GENAI & AGEN'
+                : `KELOMPOK MANTRA LANTAI ${floorId}`}
             </div>
             <h2 className="font-pixel text-xs sm:text-sm text-[#f4f1ea] mt-1">
               {groupTitle}
             </h2>
-            <p className="font-vt text-lg text-[#b3aad1]">{groupSubtitle}</p>
+            <p className="font-vt text-lg text-[#c0b8dd]">
+              Dirapal otomatis saat melawan <strong className="text-[#f4f1ea]">{monsterFamily}</strong>{' '}
+              dan Bos Lantai <strong className="text-[#f5b935]">{bossName}</strong>.
+            </p>
           </div>
           <span
-            className="font-pixel text-[10px] px-2.5 py-1 bg-[#0d0a1a] border"
+            className="font-pixel text-[10px] px-2.5 py-1 bg-[#0d0a1a] border tabular-nums"
             style={{ borderColor: accentColor, color: accentColor }}
           >
             TERBUKA: {unlockedInGroup}/{spells.length}
@@ -165,61 +202,72 @@ export const GrimoirePage: React.FC = () => {
               completedRooms.includes(spell.roadmapTopicId);
             const visual = SPELL_VISUALS[spell.id] || SPELL_VISUALS.s1;
             const topicMeta = floorObj?.topics.find((t) => t.id === spell.roadmapTopicId);
-            const isEquipped = equippedSpellId === spell.id;
+            const isPulsing = pulsingSpellId === spell.id;
 
             return (
-              <motion.article
+              <m.article
                 key={spell.id}
                 animate={
-                  isEquipped && !reduceMotion
-                    ? { rotateY: [0, 180, 360], scale: [1, 1.03, 1] }
-                    : { rotateY: 0, scale: 1 }
+                  isPulsing && !reduceMotion
+                    ? { scale: [1, 1.03, 1] }
+                    : { scale: 1 }
                 }
-                transition={{ duration: reduceMotion ? 0.1 : 0.45 }}
+                transition={{ duration: reduceMotion ? 0.1 : 0.35 }}
                 style={{
-                  borderColor: isUnlocked ? visual.color : '#3a306e',
+                  borderColor: isUnlocked ? visual.color : '#4f4482',
                 }}
-                className={`border-4 p-4 flex flex-col justify-between bg-[#120d26] ${
-                  isUnlocked ? 'shadow-[0_4px_0_0_#070510]' : 'opacity-80'
+                className={`perf-contain-card border-4 p-4 flex flex-col justify-between bg-[#120d26] ${
+                  isUnlocked ? 'shadow-[0_4px_0_0_#070510]' : 'opacity-90'
                 }`}
               >
                 {isUnlocked ? (
                   <>
                     <div>
-                      <div className="flex items-center justify-between gap-2 mb-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                         <span
-                          className="font-pixel text-[9px] px-2 py-0.5 bg-[#0d0a1a] border"
+                          className="font-pixel text-[10px] px-2 py-0.5 bg-[#0d0a1a] border"
                           style={{ borderColor: visual.color, color: visual.color }}
                         >
-                          L{floorId} · MANTRA #{spell.topicId} ({spell.id.toUpperCase()})
+                          L{floorId} · #{spell.topicId} ({spell.id.toUpperCase()})
                         </span>
                         <button
                           type="button"
-                          onClick={() => {
-                            playCast();
-                            setEquippedSpellId(spell.id);
-                          }}
-                          className="font-pixel text-[8px] px-2 py-0.5 bg-[#16112b] border border-[#f5b935] text-[#f5b935] hover:bg-[#f5b935] hover:text-[#0d0a1a]"
+                          onClick={() => handleTestRune(spell.id)}
+                          className={`font-pixel text-[10px] px-2 py-0.5 border transition-colors ${
+                            isPulsing
+                              ? 'bg-[#f5b935] border-[#f4f1ea] text-[#0d0a1a]'
+                              : 'bg-[#16112b] border-[#f5b935] text-[#f5b935] hover:bg-[#f5b935] hover:text-[#0d0a1a]'
+                          }`}
                         >
-                          {isEquipped ? '★ SIAP TEMPUR' : 'UJI RUNE'}
+                          {isPulsing ? '✨ BERCAHAYA' : '♪ Uji Rune'}
                         </button>
                       </div>
 
                       <h3
-                        className="font-pixel text-xs sm:text-sm leading-snug mb-2"
+                        className="font-pixel text-xs sm:text-sm leading-snug mb-1.5"
                         style={{ color: visual.color }}
                       >
                         {spell.name}
                       </h3>
 
+                      {/* Active Combat Utility Pill */}
+                      <div className="bg-[#0d0a1a] border border-[#3a306e] px-2.5 py-1.5 mb-2.5 flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-semibold" style={{ color: visual.color }}>
+                          {visual.runeSymbol}
+                        </span>
+                        <span className="font-vt text-sm text-[#38d864]">
+                          Aktif di Bos {bossName}
+                        </span>
+                      </div>
+
                       {/* Short Summary */}
-                      <p className="font-vt text-lg sm:text-xl text-[#b3aad1] leading-snug mb-3">
+                      <p className="font-vt text-lg text-[#c0b8dd] leading-snug mb-3">
                         {spell.summary}
                       </p>
 
                       {/* Formulas on Rune Plate */}
                       <div className="bg-[#0d0a1a] border-2 border-[#5c4e99] p-3 mb-4">
-                        <div className="font-pixel text-[8px] text-[#f5b935] mb-1.5">
+                        <div className="font-pixel text-[10px] text-[#f5b935] mb-1.5">
                           RUMUS MANTRA:
                         </div>
                         <ul className="space-y-1">
@@ -248,37 +296,37 @@ export const GrimoirePage: React.FC = () => {
                     </button>
                   </>
                 ) : (
-                  /* Locked Silhouette Card */
+                  /* Locked Silhouette Card (WCAG AA compliant #94a3b8 / #a8b3cf contrast) */
                   <div className="flex flex-col items-center justify-between text-center py-6 h-full space-y-4">
-                    <div className="w-16 h-16 bg-[#070510] border-2 border-[#3a306e] flex items-center justify-center">
+                    <div className="w-16 h-16 bg-[#070510] border-2 border-[#5c4e99] flex items-center justify-center">
                       <PixelLockSprite size={32} />
                     </div>
                     <div>
-                      <div className="font-pixel text-[9px] text-[#64748b] mb-1">
+                      <div className="font-pixel text-[10px] text-[#a8b3cf] mb-1">
                         SILUET MANTRA #{spell.topicId} (LANTAI {floorId})
                       </div>
-                      <h3 className="font-pixel text-xs text-[#64748b]">
+                      <h3 className="font-pixel text-xs text-[#c0b8dd]">
                         ??? (Mantra Terkunci)
                       </h3>
-                      <p className="font-vt text-lg text-[#64748b] mt-2">
+                      <p className="font-vt text-lg text-[#94a3b8] mt-2">
                         Taklukkan Ruang Topik #{spell.topicId} (
-                        {topicMeta?.name || `Lantai ${floorId}`}) untuk membuka nama dan rumus
-                        mantra ini.
+                        {topicMeta?.name || `Lantai ${floorId}`}) untuk membuka nama, rumus, dan
+                        kekuatan mantra ini melawan {bossName}.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
                         playClick();
-                        setView('dungeon');
+                        selectFloor(floorId);
                       }}
-                      className="pixel-btn px-3 py-1.5 bg-[#0d0a1a] text-[#b3aad1] font-pixel text-[9px]"
+                      className="pixel-btn px-3 py-1.5 bg-[#0d0a1a] text-[#c0b8dd] font-pixel text-[10px]"
                     >
                       Ke Peta Lantai {floorId} →
                     </button>
                   </div>
                 )}
-              </motion.article>
+              </m.article>
             );
           })}
         </div>
@@ -289,25 +337,25 @@ export const GrimoirePage: React.FC = () => {
   return (
     <div className="w-full max-w-6xl mx-auto px-3 pb-14 space-y-6">
       {/* Header Banner & Tab Switcher */}
-      <section aria-label="Kitab Grimoire dan Dojo Latihan" className="pixel-box-gold p-4 sm:p-6">
+      <section aria-label="Kitab Grimoire dan Dojo Latihan" className="pixel-box-gold p-4 sm:p-6 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="font-pixel text-[10px] text-[#3ac5eb] mb-1">
-              KITAB SIHIR LANTAI 1–5 · KATALOG MANTRA &amp; LATIHAN
+              KITAB SIHIR LANTAI 1–5 &amp; EKSPANSI GENAI · KATALOG MANTRA &amp; DOJO
             </div>
             <h1 className="font-pixel text-sm sm:text-base text-[#f5b935]">
               GRIMOIRE MANTRA &amp; DOJO LATIHAN
             </h1>
-            <p className="font-vt text-xl text-[#b3aad1] mt-1">
-              Mantra Terbuka:{' '}
+            <p className="font-vt text-xl text-[#c0b8dd] mt-1">
+              Mantra Inti Terbuka:{' '}
               <strong className="text-[#38d864]">
-                {spellsUnlocked.length} / {allSpells.length}
+                {unlockedCoreSpellCount} / {allCoreSpells.length || 28}
               </strong>{' '}
               · XP Dojo Hari Ini:{' '}
               <strong className="text-[#f5b935]">
                 {todayDojoXP} / {DOJO_DAILY_XP_CAP} XP
               </strong>{' '}
-              (+{DOJO_CORRECT_XP} XP per jawaban benar, tanpa kehilangan hati)
+              (+{DOJO_CORRECT_XP} XP/jawaban benar, tanpa kehilangan hati)
             </p>
           </div>
 
@@ -325,7 +373,7 @@ export const GrimoirePage: React.FC = () => {
                   : 'bg-[#16112b] text-[#f4f1ea]'
               }`}
             >
-              📖 Kitab Grimoire (28 Mantra)
+              📖 Kitab Grimoire ({allSpellsWithDlc.length || 28} Mantra)
             </button>
 
             <button
@@ -354,53 +402,114 @@ export const GrimoirePage: React.FC = () => {
               <span>Ulasan Harian</span>
               <span
                 data-testid="grimoire-review-due-count"
-                className="bg-[#0d0a1a] text-[#f5b935] px-1.5 py-0.5 border border-[#f5b935] text-[9px] tabular-nums"
+                className="bg-[#0d0a1a] text-[#f5b935] px-1.5 py-0.5 border border-[#f5b935] text-[10px] tabular-nums"
               >
                 {dueReviewCount}
               </span>
             </button>
           </div>
         </div>
+
+        {/* Active Utility Summary: Avatar Class Perk + Active Relic Powers */}
+        <div
+          data-testid="grimoire-active-effects"
+          className="pt-3 border-t-2 border-[#3a306e] grid grid-cols-1 md:grid-cols-2 gap-3"
+        >
+          <div className="bg-[#0d0a1a] border-2 border-[#38d864] p-3">
+            <div className="font-pixel text-[10px] text-[#38d864] mb-1">
+              ★ KEAHLIAN AKTIF KELAS: {avatarPerk.avatarName.toUpperCase()} ({avatarPerk.perkName})
+            </div>
+            <p className="font-vt text-base text-[#f4f1ea] leading-snug">
+              {avatarPerk.description}
+            </p>
+          </div>
+
+          <div className="bg-[#0d0a1a] border-2 border-[#3ac5eb] p-3">
+            <div className="font-pixel text-[10px] text-[#3ac5eb] mb-1">
+              ✦ EFEK AKTIF RELIK ({relics.length} DIMILIKI · OTOMATIS AKTIF)
+            </div>
+            {relicEffects.activeSources.length === 0 ? (
+              <p className="font-vt text-base text-[#c0b8dd] leading-snug">
+                Kalahkan Bos Lantai, Guild Quest L5, atau Quest Menara untuk membuka bonus Ramuan Ingatan, Lensa Eliminasi, Perisai Streak, dan Bonus XP Ulasan!
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5 font-vt text-base text-[#f4f1ea]">
+                {relicEffects.extraMemoryPotions > 0 && (
+                  <span className="px-2 py-0.5 bg-[#132924] border border-[#38d864] text-[#38d864]">
+                    🧪 +{relicEffects.extraMemoryPotions} Ramuan Bos
+                  </span>
+                )}
+                {relicEffects.eliminationLensUses > 0 && (
+                  <span className="px-2 py-0.5 bg-[#12263a] border border-[#3ac5eb] text-[#3ac5eb]">
+                    🔍 +{relicEffects.eliminationLensUses} Lensa Eliminasi
+                  </span>
+                )}
+                {relicEffects.bonusReviewXpPct > 0 && (
+                  <span className="px-2 py-0.5 bg-[#241b2f] border border-[#f5b935] text-[#f5b935]">
+                    ★ +{relicEffects.bonusReviewXpPct}% XP Ulasan
+                  </span>
+                )}
+                {relicEffects.streakShieldEnabled && (
+                  <span className="px-2 py-0.5 bg-[#1b0d2e] border border-[#c084fc] text-[#c084fc]">
+                    🛡 Perisai Streak 2 Hari
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </section>
 
-      {/* TAB 1: GRIMOIRE GROUPED BY FLOOR (LANTAI 1, LANTAI 2, LANTAI 3, LANTAI 4, LANTAI 5) */}
+      {/* Loading Indicator while floor JSONs load */}
+      {!allContentLoaded && (
+        <div
+          role="status"
+          className="pixel-box p-4 text-center font-vt text-xl text-[#3ac5eb]"
+        >
+          ⏳ Memuat kitab mantra Lantai 1–5 &amp; Ekspansi GenAI...
+        </div>
+      )}
+
+      {/* TAB 1: GRIMOIRE GROUPED BY FLOOR (Canonical Boss Names from roadmap.ts) */}
       {activeTab === 'grimoire' && (
         <section aria-label="Daftar Kartu Mantra per Lantai" className="space-y-6">
           {renderSpellGroup(
             1,
-            'Mantra Lantai 1: Fondasi Matematika & Python (6 Mantra)',
-            'Digunakan untuk mengalahkan Slime Angka dan Raja Matematika.',
+            `Mantra Lantai 1: ${FLOORS[0].phaseTitle.replace(/^Fase 1:\s*/i, '')} (${floor1Spells.length} Mantra)`,
             '#38d864',
             floor1Spells
           )}
           {renderSpellGroup(
             2,
-            'Mantra Lantai 2: Machine Learning Klasik (5 Mantra)',
-            'Digunakan untuk mengalahkan Golem Pohon dan Golem Pohon Purba.',
-            '#1d8a3d',
+            `Mantra Lantai 2: ${FLOORS[1].phaseTitle.replace(/^Fase 2:\s*/i, '')} (${floor2Spells.length} Mantra)`,
+            '#4ade80',
             floor2Spells
           )}
           {renderSpellGroup(
             3,
-            'Mantra Lantai 3: Deep Learning (6 Mantra)',
-            'Digunakan untuk mengalahkan Hydra Neural dan Hydra Berkepala Banyak.',
-            '#9b5de5',
+            `Mantra Lantai 3: ${FLOORS[2].phaseTitle.replace(/^Fase 3:\s*/i, '')} (${floor3Spells.length} Mantra)`,
+            '#c084fc',
             floor3Spells
           )}
           {renderSpellGroup(
             4,
-            'Mantra Lantai 4: Deployment, Edge AI & Proyek Nyata (3 Mantra)',
-            'Digunakan untuk mengalahkan Mecha-Bot IoT dan Mecha-Core.',
+            `Mantra Lantai 4: ${FLOORS[3].phaseTitle.replace(/^Fase 4:\s*/i, '')} (${floor4Spells.length} Mantra)`,
             '#3ac5eb',
             floor4Spells
           )}
           {renderSpellGroup(
             5,
-            'Mantra Lantai 5: Aula Guild — Kompetensi Dunia Nyata (8 Mantra)',
-            'Digunakan untuk menaklukkan Guild Quest dan Raja Deadline.',
+            `Mantra Lantai 5: Aula Guild — ${FLOORS[4].phaseTitle.replace(/^Fase 5:\s*/i, '')} (${floor5Spells.length} Mantra)`,
             '#fb923c',
             floor5Spells
           )}
+          {dlcSpells.length > 0 &&
+            renderSpellGroup(
+              7,
+              `Mantra ${DLC_FLOOR.shortTitle} (${dlcSpells.length} Mantra)`,
+              '#22d3ee',
+              dlcSpells
+            )}
         </section>
       )}
 
@@ -410,13 +519,13 @@ export const GrimoirePage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#3a306e] pb-3">
             <div>
               <div className="font-pixel text-[10px] text-[#f5b935]">
-                MODE LATIHAN TANPA KEHILANGAN HATI (LANTAI 1–5)
+                MODE LATIHAN TANPA KEHILANGAN HATI (LANTAI 1–5 &amp; DLC)
               </div>
               <h2 className="font-pixel text-xs sm:text-sm text-[#38d864] mt-1">
                 DOJO LATIHAN MANTRA (MAKSIMAL 8 SOAL TERBOBOT)
               </h2>
             </div>
-            <div className="font-vt text-lg text-[#b3aad1] bg-[#120d26] border border-[#5c4e99] px-3 py-1.5">
+            <div className="font-vt text-lg text-[#c0b8dd] bg-[#120d26] border border-[#5c4e99] px-3 py-1.5">
               Rumus Bobot Soal: <code>max(1, 1 + 2×salah − beruntunBenar)</code>
             </div>
           </div>
@@ -454,7 +563,7 @@ export const GrimoirePage: React.FC = () => {
                 soal dan memperoleh{' '}
                 <strong className="text-[#38d864]">+{dojoSessionXPEarned} XP</strong>!
               </p>
-              <p className="font-vt text-lg text-[#b3aad1]">
+              <p className="font-vt text-lg text-[#c0b8dd]">
                 XP Dojo Hari Ini: {todayDojoXP} / {DOJO_DAILY_XP_CAP} XP. Bobot soal telah
                 diperbarui otomatis berdasarkan jawabanmu.
               </p>
@@ -489,12 +598,12 @@ export const GrimoirePage: React.FC = () => {
                 <div className="flex items-center gap-3">
                   <span
                     data-testid="dojo-question-weight"
-                    className="font-pixel text-[9px] px-2 py-0.5 bg-[#0d0a1a] border border-[#f5b935] text-[#f5b935]"
+                    className="font-pixel text-[10px] px-2 py-0.5 bg-[#0d0a1a] border border-[#f5b935] text-[#f5b935]"
                   >
                     Bobot Soal ({currentDojoQ.id}):{' '}
                     {calculateQuestionWeight(questionStats[currentDojoQ.id])}
                   </span>
-                  <span className="font-pixel text-[9px] px-2 py-0.5 bg-[#0a1714] border border-[#38d864] text-[#38d864]">
+                  <span className="font-pixel text-[10px] px-2 py-0.5 bg-[#0a1714] border border-[#38d864] text-[#38d864]">
                     ♥ TANPA RISIKO HATI
                   </span>
                 </div>
@@ -518,10 +627,10 @@ export const GrimoirePage: React.FC = () => {
                       btnStyle = 'bg-[#0a1714] border-[#38d864] text-[#38d864] font-bold';
                       prefix = `✓ [BENAR] ${String.fromCharCode(65 + idx)}.`;
                     } else if (isSelected && !opt.isCorrect) {
-                      btnStyle = 'bg-[#291324] border-[#e83b47] text-[#e83b47]';
+                      btnStyle = 'bg-[#291324] border-[#e83b47] text-[#ff6b7a]';
                       prefix = `✕ [SALAH] ${String.fromCharCode(65 + idx)}.`;
                     } else {
-                      btnStyle = 'bg-[#0d0a1a] border-[#2b2352] text-[#b3aad1] opacity-65';
+                      btnStyle = 'bg-[#0d0a1a] border-[#2b2352] text-[#c0b8dd] opacity-75';
                     }
                   }
 
@@ -530,7 +639,6 @@ export const GrimoirePage: React.FC = () => {
                       key={opt.optionId}
                       type="button"
                       disabled={showResult}
-                      data-correct={opt.isCorrect ? 'true' : undefined}
                       onClick={() => handleSelectDojoOption(opt)}
                       className={`w-full text-left p-3 border-2 font-vt text-lg sm:text-xl flex items-start gap-2.5 ${btnStyle}`}
                     >

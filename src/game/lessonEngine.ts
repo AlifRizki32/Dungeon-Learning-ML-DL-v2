@@ -1,10 +1,13 @@
-import floor1LessonsRaw from '../data/lessons/floor1.lessons.json';
-import floor2LessonsRaw from '../data/lessons/floor2.lessons.json';
-import floor3LessonsRaw from '../data/lessons/floor3.lessons.json';
-import floor4LessonsRaw from '../data/lessons/floor4.lessons.json';
-import floor5LessonsRaw from '../data/lessons/floor5.lessons.json';
-import floor6LessonsRaw from '../data/lessons/floor6.lessons.json';
+import { normalizeTowerQuestId } from '../data/roadmap';
 import { getLocalDateKey } from './campTracker';
+import {
+  areAllCoreFloorsLoaded,
+  ensureAllFloorsLoaded,
+  getCachedFloorLessons,
+  inferFloorIdFromIdentifier,
+  onLessonsFloorLoaded,
+  triggerFloorPreload,
+} from './contentLoader';
 
 export interface LessonTerm {
   term: string;
@@ -69,6 +72,14 @@ export interface MatrixGridVisual {
 export interface CodeBlockVisual {
   type: 'codeBlock';
   lines: string[];
+  language?: string;
+}
+
+export interface InteractiveLabVisual {
+  type: 'interactiveLab';
+  labId: string;
+  title?: string;
+  config?: Record<string, unknown>;
 }
 
 export type LessonVisual =
@@ -77,6 +88,7 @@ export type LessonVisual =
   | LinePlotVisual
   | MatrixGridVisual
   | CodeBlockVisual
+  | InteractiveLabVisual
   | { type: string; [key: string]: unknown };
 
 export interface LessonStep {
@@ -90,6 +102,7 @@ export interface ChoicePracticeActivity {
   question: string;
   options: string[];
   correctIndex: number;
+  hint?: string;
   why: string;
 }
 
@@ -100,6 +113,7 @@ export interface FillNumberPracticeActivity {
   answer: number;
   tolerance: number;
   unit: string;
+  hint?: string;
   why: string;
 }
 
@@ -108,6 +122,7 @@ export interface OrderPracticeActivity {
   type: 'order';
   question: string;
   items: string[];
+  hint?: string;
   why: string;
 }
 
@@ -121,6 +136,90 @@ export interface MatchPracticeActivity {
   type: 'match';
   question: string;
   pairs: MatchPair[];
+  hint?: string;
+  why: string;
+}
+
+export interface SliderChallengePracticeActivity {
+  id: string;
+  type: 'sliderChallenge';
+  prompt: string;
+  question?: string;
+  labId: string;
+  params?: Record<string, unknown>;
+  targetLabel: string;
+  hint?: string;
+  why: string;
+}
+
+export interface SpotTheBugPracticeActivity {
+  id: string;
+  type: 'spotTheBug';
+  prompt: string;
+  question?: string;
+  codeLines: string[];
+  bugLineIndex: number;
+  fixedLine: string;
+  language?: string;
+  hint?: string;
+  why: string;
+}
+
+export interface PipelineBuilderPracticeActivity {
+  id: string;
+  type: 'pipelineBuilder';
+  prompt: string;
+  question?: string;
+  blocks: string[];
+  correctOrder: number[];
+  diagnostics?: Record<string, string>;
+  hint?: string;
+  why: string;
+}
+
+export interface ScenarioBranchOption {
+  label: string;
+  credibilityDelta: number;
+  timeDelta: number;
+  feedback: string;
+  isOptimal?: boolean;
+}
+
+export interface ScenarioBranchTurn {
+  situation: string;
+  options: ScenarioBranchOption[];
+}
+
+export interface ScenarioBranchPracticeActivity {
+  id: string;
+  type: 'scenarioBranch';
+  prompt: string;
+  question?: string;
+  initialCredibility?: number;
+  initialTime?: number;
+  turns: ScenarioBranchTurn[];
+  hint?: string;
+  why: string;
+}
+
+export type PredictSandboxMode =
+  | 'threshold-roc-pr'
+  | 'regression-mse'
+  | 'svm-margin'
+  | 'attention-web'
+  | 'causal-mask'
+  | 'matrix-mult'
+  | 'backprop-flow';
+
+export interface PredictSandboxPracticeActivity {
+  id: string;
+  type: 'predictSandbox';
+  prompt: string;
+  question?: string;
+  mode: PredictSandboxMode;
+  mission: string;
+  config?: Record<string, unknown>;
+  hint?: string;
   why: string;
 }
 
@@ -128,7 +227,12 @@ export type LessonPracticeActivity =
   | ChoicePracticeActivity
   | FillNumberPracticeActivity
   | OrderPracticeActivity
-  | MatchPracticeActivity;
+  | MatchPracticeActivity
+  | SliderChallengePracticeActivity
+  | SpotTheBugPracticeActivity
+  | PipelineBuilderPracticeActivity
+  | ScenarioBranchPracticeActivity
+  | PredictSandboxPracticeActivity;
 
 export interface LessonFormula {
   lines: string[];
@@ -146,6 +250,7 @@ export interface LessonChunk {
   title: string;
   goal: string;
   miniLab?: 'neuron' | 'softmax' | 'quant' | 'latency' | string;
+  miniLabId?: string;
   terms: LessonTerm[];
   scene: LessonSceneLine[];
   guess: LessonGuess;
@@ -156,6 +261,7 @@ export interface LessonChunk {
   formula: LessonFormula;
   commonMistake: string;
   realTask?: string;
+  evidenceHint?: string;
   summaryPrompt: string;
   reviewItems: LessonReviewItem[];
 }
@@ -190,54 +296,37 @@ export interface ReviewQueueEntry {
   due: string;
 }
 
-export interface EnrichedReviewItem extends LessonReviewItem {
+export interface ReviewCatalogItem extends LessonReviewItem {
   chunkId: string;
   chunkTitle: string;
   topicId: number;
   questId?: string;
+}
+
+export interface EnrichedReviewItem extends ReviewCatalogItem {
   box: number;
   due: string;
 }
 
-export const FLOOR1_LESSONS: FloorLessonsFile =
-  floor1LessonsRaw as unknown as FloorLessonsFile;
-export const FLOOR2_LESSONS: FloorLessonsFile =
-  floor2LessonsRaw as unknown as FloorLessonsFile;
-export const FLOOR3_LESSONS: FloorLessonsFile =
-  floor3LessonsRaw as unknown as FloorLessonsFile;
-export const FLOOR4_LESSONS: FloorLessonsFile =
-  floor4LessonsRaw as unknown as FloorLessonsFile;
-export const FLOOR5_LESSONS: FloorLessonsFile =
-  floor5LessonsRaw as unknown as FloorLessonsFile;
-export const FLOOR6_LESSONS: FloorLessonsFile =
-  floor6LessonsRaw as unknown as FloorLessonsFile;
-
-const ALL_LESSON_FILES: FloorLessonsFile[] = [
-  FLOOR1_LESSONS,
-  FLOOR2_LESSONS,
-  FLOOR3_LESSONS,
-  FLOOR4_LESSONS,
-  FLOOR5_LESSONS,
-  FLOOR6_LESSONS,
-];
-
 /**
- * Merged map of topicId (1..28) -> LessonChunk[]
- * and questId ("m1".."m7") -> LessonChunk[]
+ * Dynamically populated caches indexed whenever contentLoader resolves a floor's lessons JSON.
+ * Supports Floors 1-5 (topics 1..28), Floor 6 (quests m1..m7), and optional DLC Floor 7 (topics 29..34).
  */
-const CHUNKS_BY_TOPIC_ID: Map<number, LessonChunk[]> = new Map();
-const CHUNKS_BY_QUEST_ID: Map<string, LessonChunk[]> = new Map();
-const CHUNKS_BY_ID: Map<string, LessonChunk> = new Map();
-const REVIEW_ITEMS_BY_ID: Map<
-  string,
-  LessonReviewItem & { chunkId: string; chunkTitle: string; topicId: number; questId?: string }
-> = new Map();
+const INDEXED_FLOORS = new Set<number>();
+const CHUNKS_BY_TOPIC_ID = new Map<number, LessonChunk[]>();
+const CHUNKS_BY_QUEST_ID = new Map<string, LessonChunk[]>();
+const CHUNKS_BY_ID = new Map<string, LessonChunk>();
+const REVIEW_ITEMS_BY_ID = new Map<string, ReviewCatalogItem>();
 
-for (const file of ALL_LESSON_FILES) {
+function indexLessonFile(floorId: number, file: FloorLessonsFile): void {
+  if (INDEXED_FLOORS.has(floorId)) return;
+  INDEXED_FLOORS.add(floorId);
+
   for (const t of file.topics || []) {
     const existing = CHUNKS_BY_TOPIC_ID.get(t.topicId) || [];
-    const merged = [...existing, ...(t.chunks || [])];
-    CHUNKS_BY_TOPIC_ID.set(t.topicId, merged);
+    const existingIds = new Set(existing.map((c) => c.chunkId));
+    const additions = (t.chunks || []).filter((c) => !existingIds.has(c.chunkId));
+    CHUNKS_BY_TOPIC_ID.set(t.topicId, [...existing, ...additions]);
 
     for (const chunk of t.chunks || []) {
       CHUNKS_BY_ID.set(chunk.chunkId, chunk);
@@ -253,10 +342,11 @@ for (const file of ALL_LESSON_FILES) {
   }
 
   for (const q of file.quests || []) {
-    const qKey = String(q.questId).trim().toLowerCase();
+    const qKey = normalizeTowerQuestId(q.questId) || String(q.questId).trim().toLowerCase();
     const existing = CHUNKS_BY_QUEST_ID.get(qKey) || [];
-    const merged = [...existing, ...(q.chunks || [])];
-    CHUNKS_BY_QUEST_ID.set(qKey, merged);
+    const existingIds = new Set(existing.map((c) => c.chunkId));
+    const additions = (q.chunks || []).filter((c) => !existingIds.has(c.chunkId));
+    CHUNKS_BY_QUEST_ID.set(qKey, [...existing, ...additions]);
     const questNum = Number(qKey.replace(/^m/i, '')) || 0;
 
     for (const chunk of q.chunks || []) {
@@ -267,11 +357,23 @@ for (const file of ALL_LESSON_FILES) {
           chunkId: chunk.chunkId,
           chunkTitle: chunk.title,
           topicId: 600 + questNum,
-          questId: q.questId,
+          questId: qKey,
         });
       }
     }
   }
+}
+
+onLessonsFloorLoaded((floorId, file) => {
+  indexLessonFile(floorId, file);
+});
+
+export function getFloorLessons(floorId: number): FloorLessonsFile | null {
+  const cached = getCachedFloorLessons(floorId);
+  if (!cached) {
+    triggerFloorPreload(floorId);
+  }
+  return cached;
 }
 
 export function parseNumericTopicId(topicId: string | number): number | null {
@@ -285,12 +387,18 @@ export function parseNumericTopicId(topicId: string | number): number | null {
 }
 
 /**
- * Returns the merged lesson chunks for a given questId (e.g. 'm1'..'m7').
+ * Returns the cached lesson chunks for a given questId (e.g. 'm1'..'m7' or legacy 'master-1'..'tower-7').
+ * Automatically triggers background loading of Floor 6 if not cached yet.
  */
 export function getLessonChunksForQuest(questId: string): LessonChunk[] {
   if (!questId) return [];
-  const qKey = String(questId).trim().toLowerCase();
-  return CHUNKS_BY_QUEST_ID.get(qKey) || [];
+  const qKey = normalizeTowerQuestId(questId) || String(questId).trim().toLowerCase();
+  const cached = CHUNKS_BY_QUEST_ID.get(qKey);
+  if (!cached) {
+    triggerFloorPreload(6);
+    return [];
+  }
+  return cached;
 }
 
 export function hasLessonChunksForQuest(questId: string): boolean {
@@ -299,45 +407,61 @@ export function hasLessonChunksForQuest(questId: string): boolean {
 
 export function getLessonChunkById(chunkId: string): LessonChunk | null {
   if (!chunkId) return null;
-  return CHUNKS_BY_ID.get(chunkId) || null;
+  const cached = CHUNKS_BY_ID.get(chunkId);
+  if (cached) return cached;
+  const inferredFloor = inferFloorIdFromIdentifier(chunkId);
+  if (inferredFloor !== null) {
+    triggerFloorPreload(inferredFloor);
+  }
+  return null;
 }
 
 /**
- * Returns the merged lesson chunks for a given topicId (e.g. 'topic-1', 1, or questId 'm1'..'m7').
- * Returns an empty array if the topic/quest has no v3 lesson chunks yet.
+ * Returns the cached lesson chunks for a given topicId (e.g. 'topic-1', 1, 'topic-29', 29, or 'm1'..'m7').
+ * Automatically triggers background loading of that floor if not cached yet.
  */
 export function getLessonChunksForTopic(topicId: string | number): LessonChunk[] {
-  if (typeof topicId === 'string' && /^m\d+$/i.test(topicId.trim())) {
+  if (typeof topicId === 'string' && /^(?:m|master-|tower-)\d+$/i.test(topicId.trim())) {
     return getLessonChunksForQuest(topicId);
   }
   const numId = parseNumericTopicId(topicId);
   if (numId === null) return [];
-  return CHUNKS_BY_TOPIC_ID.get(numId) || [];
+  const cached = CHUNKS_BY_TOPIC_ID.get(numId);
+  if (!cached) {
+    triggerFloorPreload(inferFloorIdFromIdentifier(numId));
+    return [];
+  }
+  return cached;
 }
 
 export function hasLessonChunksForTopic(topicId: string | number): boolean {
   return getLessonChunksForTopic(topicId).length > 0;
 }
 
-export function getAllReviewCatalogItems(): (LessonReviewItem & {
-  chunkId: string;
-  chunkTitle: string;
-  topicId: number;
-  questId?: string;
-})[] {
+export function getAllReviewCatalogItems(): ReviewCatalogItem[] {
+  if (!areAllCoreFloorsLoaded()) {
+    void ensureAllFloorsLoaded();
+  }
   return Array.from(REVIEW_ITEMS_BY_ID.values());
 }
 
 export const getAllReviewItems = getAllReviewCatalogItems;
 
-export function getReviewCatalogItemById(id: string) {
-  return REVIEW_ITEMS_BY_ID.get(id) || null;
+export function getReviewCatalogItemById(id: string): ReviewCatalogItem | null {
+  const cached = REVIEW_ITEMS_BY_ID.get(id);
+  if (cached) return cached;
+  const inferredFloor = inferFloorIdFromIdentifier(id);
+  if (inferredFloor !== null) {
+    triggerFloorPreload(inferredFloor);
+  } else if (!areAllCoreFloorsLoaded()) {
+    void ensureAllFloorsLoaded();
+  }
+  return null;
 }
 
 /**
  * Checks whether a single chunk is complete:
- * Every practice activity in the chunk has been attempted at least once
- * (or chunkProgress.done is already true).
+ * Every practice activity in the chunk has been resolved (or chunkProgress.done is already true).
  */
 export function isChunkComplete(
   chunk: LessonChunk,
@@ -419,13 +543,20 @@ export function shuffleChoiceOptions(
 /**
  * Parses a localized numeric input string:
  * Accepts a comma or a dot as decimal separator, optional leading minus sign (- or −),
- * surrounding whitespace, and unambiguous thousands separators (e.g. "120.000", "120,000",
- * "1.000.000", "1.200,5", "1,200.5").
+ * surrounding whitespace, and thousands separators.
+ *
+ * When `expected` is provided:
+ * - If |expected| < 100, strings like "1.000" or "1,000" are parsed as decimal (1), NEVER 1000.
+ * - If |expected| >= 1000 and input has a single 3-digit group (e.g. "1.000", "14.400", "120,000"),
+ *   it is parsed as a thousands separator.
  */
-export function parseLocalizedNumber(raw: string): number | null {
+export function parseLocalizedNumber(raw: string, expected?: number): number | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim().replace(/\u2212/g, '-'); // Unicode minus '−' -> ASCII '-'
   if (!trimmed) return null;
+
+  const hasExpected = typeof expected === 'number' && Number.isFinite(expected);
+  const absExpected = hasExpected ? Math.abs(expected) : null;
 
   let normalized = trimmed;
 
@@ -441,9 +572,22 @@ export function parseLocalizedNumber(raw: string): number | null {
   } else if (/^-?[1-9]\d{0,2}(?:,\d{3}){2,}$/.test(trimmed)) {
     normalized = trimmed.replace(/,/g, '');
   }
-  // 3. Single thousands separator with exact ".000" or ",000" and non-zero leading integer: e.g. "120.000", "80.000", "120,000"
-  else if (/^-?[1-9]\d{0,2}[.,]000$/.test(trimmed)) {
-    normalized = trimmed.replace(/[.,]/g, '');
+  // 3. Single 3-digit separator group (e.g. "1.000", "14.400", "120.000", "1,386")
+  else if (/^-?[1-9]\d{0,2}[.,]\d{3}$/.test(trimmed)) {
+    if (absExpected !== null) {
+      if (absExpected >= 1000) {
+        normalized = trimmed.replace(/[.,]/g, '');
+      } else {
+        // Expected answer is small (< 1000, including < 100): treat separator as decimal!
+        normalized = trimmed.replace(/,/g, '.');
+      }
+    } else if (/^-?[1-9]\d{1,2}[.,]000$/.test(trimmed)) {
+      // Unambiguous 2-3 digit prefix + .000 / ,000 without expected hint (e.g. "80.000", "120.000")
+      normalized = trimmed.replace(/[.,]/g, '');
+    } else {
+      // Single-digit "1.000" or decimal like "1.386" without large expected hint -> decimal
+      normalized = trimmed.replace(/,/g, '.');
+    }
   } else {
     normalized = trimmed.replace(/,/g, '.');
   }
@@ -463,29 +607,12 @@ export function evaluateFillNumber(
   numericValue: number | null;
   isCorrect: boolean;
 } {
-  let parsed = parseLocalizedNumber(rawInput);
-
-  // If the expected answer is an integer >= 1000 and the user typed a single 3-digit thousands group like "12.500" or "12,500"
-  if (
-    typeof rawInput === 'string' &&
-    Number.isInteger(answer) &&
-    Math.abs(answer) >= 1000
-  ) {
-    const trimmed = rawInput.trim().replace(/\u2212/g, '-');
-    if (/^-?[1-9]\d{0,2}[.,]\d{3}$/.test(trimmed)) {
-      const asThousands = Number(trimmed.replace(/[.,]/g, ''));
-      if (Number.isFinite(asThousands)) {
-        parsed = asThousands;
-      }
-    }
-  }
-
+  const parsed = parseLocalizedNumber(rawInput, answer);
   if (parsed === null) {
     return { valid: false, numericValue: null, isCorrect: false };
   }
   const diff = Math.abs(parsed - answer);
   const tol = Math.max(0, Number(tolerance) || 0);
-  // Small epsilon for floating point comparisons
   const isCorrect = diff <= tol + 1e-9;
   return {
     valid: true,
@@ -493,6 +620,8 @@ export function evaluateFillNumber(
     isCorrect,
   };
 }
+
+export const checkNumberAnswer = evaluateFillNumber;
 
 /**
  * Formats bar chart numeric values with up to 3 decimals and thousands separators
@@ -632,6 +761,83 @@ export function evaluateMatchAttempt(
   };
 }
 
+export function evaluateSpotTheBugAttempt(
+  selectedLineIndex: number,
+  bugLineIndex: number
+): { isCorrect: boolean } {
+  return { isCorrect: selectedLineIndex === bugLineIndex };
+}
+
+export function evaluatePipelineBuilderAttempt(
+  selectedOrder: number[],
+  correctOrder: number[],
+  diagnostics?: Record<string, string>
+): {
+  isCorrect: boolean;
+  wrongPositions: number[];
+  diagnosticMessage: string | null;
+} {
+  const wrongPositions: number[] = [];
+  for (let i = 0; i < correctOrder.length; i++) {
+    if (selectedOrder[i] !== correctOrder[i]) {
+      wrongPositions.push(i);
+    }
+  }
+  const isCorrect =
+    selectedOrder.length === correctOrder.length && wrongPositions.length === 0;
+
+  let diagnosticMessage: string | null = null;
+  if (!isCorrect && diagnostics) {
+    const orderKey = selectedOrder.join(',');
+    const arrowKey = selectedOrder.join('->');
+    diagnosticMessage =
+      diagnostics[orderKey] ??
+      diagnostics[arrowKey] ??
+      (wrongPositions.length > 0 ? diagnostics[`pos-${wrongPositions[0]}`] ?? null : null);
+  }
+
+  return { isCorrect, wrongPositions, diagnosticMessage };
+}
+
+export function evaluateScenarioBranchOutcome(
+  chosenOptionIndices: number[],
+  turns: ScenarioBranchTurn[],
+  initialCredibility: number = 60,
+  initialTime: number = 10
+): {
+  credibility: number;
+  timeRemaining: number;
+  passed: boolean;
+  optimalCount: number;
+} {
+  let credibility = initialCredibility;
+  let timeRemaining = initialTime;
+  let optimalCount = 0;
+
+  for (let i = 0; i < turns.length; i++) {
+    const optIdx = chosenOptionIndices[i];
+    const opt = turns[i]?.options[optIdx];
+    if (!opt) continue;
+    credibility = Math.max(0, Math.min(100, credibility + opt.credibilityDelta));
+    timeRemaining = Math.max(0, timeRemaining + opt.timeDelta);
+    if (opt.isOptimal) {
+      optimalCount += 1;
+    }
+  }
+
+  const passed =
+    chosenOptionIndices.length >= turns.length &&
+    credibility >= 50 &&
+    timeRemaining > 0;
+
+  return {
+    credibility,
+    timeRemaining,
+    passed,
+    optimalCount,
+  };
+}
+
 // ============================================================================
 // GLOSSARY TOKENIZER (CASE-INSENSITIVE, WHOLE WORDS)
 // ============================================================================
@@ -658,7 +864,6 @@ export function tokenizeTextWithGlossaryTerms(
     return [{ type: 'text', text: text || '' }];
   }
 
-  // Build candidate surface patterns mapped to their LessonTerm
   const patternMap = new Map<string, LessonTerm>();
   const patterns: string[] = [];
 
@@ -669,8 +874,6 @@ export function tokenizeTextWithGlossaryTerms(
     patternMap.set(lowerFull, t);
     patterns.push(escapeRegExp(rawTerm));
 
-    // If term has a parenthetical suffix like "simpangan baku (σ)" or "korelasi (r)",
-    // also match the base word/phrase "simpangan baku" or "korelasi"
     const parenIdx = rawTerm.indexOf('(');
     if (parenIdx > 0) {
       const basePart = rawTerm.slice(0, parenIdx).trim();
@@ -688,10 +891,8 @@ export function tokenizeTextWithGlossaryTerms(
     return [{ type: 'text', text }];
   }
 
-  // Sort longest pattern first so "turunan parsial" matches before "turunan"
   patterns.sort((a, b) => b.length - a.length);
 
-  // Whole-word boundaries using Unicode-aware lookbehind/lookahead
   const regex = new RegExp(
     `(?<![\\p{L}\\p{N}_])(${patterns.join('|')})(?![\\p{L}\\p{N}_])`,
     'giu'
@@ -766,7 +967,7 @@ export function addDaysToDateKey(dateKey: string, daysToAdd: number): string {
 }
 
 /**
- * Schedules a review item according to Section 5 rules:
+ * Schedules a review item according to spaced-repetition rules:
  * - Intervals per box = [1, 3, 7, 14, 30] multiplied by intervalScale (0.5..2, default 1).
  * - "ingat": moves up one box (max box 4) and sets due = today + intervals[newBox] * scale (at least 1 day).
  * - "ragu": keeps the same box and sets due = today + intervals[box] * scale (at least 1 day).
@@ -801,7 +1002,6 @@ export function scheduleReviewItem(
     };
   }
 
-  // rating === 'ingat'
   const newBox = Math.min(4, currentBox + 1);
   const rawDays = REVIEW_INTERVALS_DAYS[newBox] * safeScale;
   const days = Math.max(1, Math.round(rawDays));
@@ -840,7 +1040,6 @@ export function getDueReviewItems(
     }
   }
 
-  // Sort by due date ascending, then box ascending
   dueItems.sort((a, b) => {
     if (a.due !== b.due) return a.due.localeCompare(b.due);
     if (a.box !== b.box) return a.box - b.box;

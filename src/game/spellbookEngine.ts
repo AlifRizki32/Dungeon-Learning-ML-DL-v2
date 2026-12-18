@@ -1,10 +1,23 @@
-import floor1ContentRaw from '../data/floor1.content.json';
-import floor2ContentRaw from '../data/floor2.content.json';
-import floor3ContentRaw from '../data/floor3.content.json';
-import floor4ContentRaw from '../data/floor4.content.json';
-import floor5ContentRaw from '../data/floor5.content.json';
-import floor6ContentRaw from '../data/floor6.content.json';
-import { ALL_TOPICS } from '../data/roadmap.js';
+import {
+  ALL_TOPICS_WITH_DLC,
+  TOWER_FLOOR,
+  normalizeTowerQuestId,
+} from '../data/roadmap';
+import type {
+  PipelineBuilderPracticeActivity,
+  PredictSandboxPracticeActivity,
+  ScenarioBranchPracticeActivity,
+  SliderChallengePracticeActivity,
+  SpotTheBugPracticeActivity,
+} from './lessonEngine';
+import {
+  areAllCoreFloorsLoaded,
+  ensureAllFloorsLoaded,
+  getCachedFloorContent,
+  inferFloorIdFromTopicNumber,
+  onContentFloorLoaded,
+  triggerFloorPreload,
+} from './contentLoader';
 
 export interface Floor1Spell {
   id: string;
@@ -21,6 +34,7 @@ export interface Floor1Scroll {
 export interface Floor1Reference {
   label: string;
   url: string | null;
+  level?: 'pemula' | 'lanjutan';
 }
 
 export interface Floor1QuizQuestion {
@@ -36,12 +50,19 @@ export interface Floor1TopicContent {
   topicId: number;
   relic?: string;
   evidenceHint?: string;
-  miniLab?: 'neuron' | 'softmax' | 'quant' | 'latency';
+  miniLab?: 'neuron' | 'softmax' | 'quant' | 'latency' | string;
   spell: Floor1Spell;
   scroll: Floor1Scroll;
   references: Floor1Reference[];
   quiz: Floor1QuizQuestion[];
 }
+
+export type BossInteractiveChallenge =
+  | SliderChallengePracticeActivity
+  | SpotTheBugPracticeActivity
+  | ScenarioBranchPracticeActivity
+  | PipelineBuilderPracticeActivity
+  | PredictSandboxPracticeActivity;
 
 export interface BossVariantContent {
   spellId?: string;
@@ -49,7 +70,10 @@ export interface BossVariantContent {
   options: string[];
   correctIndex: number;
   explanation: string;
+  interactiveChallenge?: BossInteractiveChallenge;
 }
+
+export type BossPhaseVariant = BossVariantContent;
 
 export interface BossPhaseContent {
   phase: number;
@@ -83,6 +107,7 @@ export interface BossProgressState {
   clearedPhases: number[];
   potions: number;
   lastVariantByPhase: Record<number, number>;
+  perksApplied?: boolean;
 }
 
 export interface ShuffledOption {
@@ -106,19 +131,157 @@ export interface PreparedBattleQuestion {
   shuffledOptions: ShuffledOption[];
 }
 
-export const FLOOR1_CONTENT: FloorContentFile = floor1ContentRaw as FloorContentFile;
-export const FLOOR2_CONTENT: FloorContentFile = floor2ContentRaw as FloorContentFile;
-export const FLOOR3_CONTENT: FloorContentFile = floor3ContentRaw as FloorContentFile;
-export const FLOOR4_CONTENT: FloorContentFile = floor4ContentRaw as FloorContentFile;
-export const FLOOR5_CONTENT: FloorContentFile = floor5ContentRaw as FloorContentFile;
+// ============================================================================
+// Floor 6 ("Menara Master") Types & Live Cache-Backed Fallback
+// ============================================================================
 
-export const SPELLBOOK_FLOORS: Record<number, FloorContentFile> = {
-  1: FLOOR1_CONTENT,
-  2: FLOOR2_CONTENT,
-  3: FLOOR3_CONTENT,
-  4: FLOOR4_CONTENT,
-  5: FLOOR5_CONTENT,
-};
+export interface Floor6QuestStep {
+  id: string;
+  text: string;
+}
+
+export interface Floor6Quest {
+  id: string;
+  title: string;
+  summary: string;
+  xp: number;
+  relic: string;
+  evidenceHint: string;
+  steps: Floor6QuestStep[];
+  references: Floor1Reference[];
+}
+
+export interface Floor6ReflectionPrompt {
+  id: string;
+  text: string;
+}
+
+export interface Floor6ContentFile {
+  reviewStatus: string;
+  floor: number;
+  stepsAreSuggestions: boolean;
+  intro: string;
+  specializationNote: string;
+  specializations: string[];
+  quests: Floor6Quest[];
+  guardian: {
+    name: string;
+    intro: string;
+    reflectionPrompts: Floor6ReflectionPrompt[];
+  };
+  certificate: {
+    title: string;
+    honestNote: string;
+    closing: string;
+  };
+}
+
+export type TowerQuestStatus = 'Belum dimulai' | 'Berjalan' | 'Selesai';
+
+export interface TowerRelicMeta {
+  id: string;
+  questId: string;
+  name: string;
+  source: string;
+  iconType: string;
+  description: string;
+}
+
+/**
+ * Live cache of dynamically loaded Floor 1-5 & DLC Floor 7 content JSONs.
+ * Populated automatically whenever contentLoader resolves a floor.
+ */
+export const SPELLBOOK_FLOORS: Record<number, FloorContentFile> = {};
+
+function buildInitialFloor6Fallback(): Floor6ContentFile {
+  return {
+    reviewStatus: 'loading',
+    floor: 6,
+    stepsAreSuggestions: true,
+    intro: TOWER_FLOOR.subtitle,
+    specializationNote: 'Untuk minat AI dan IoT, time series dan TinyML paling nyambung.',
+    specializations: [
+      'Computer vision',
+      'NLP',
+      'Time series dan data sensor',
+      'Reinforcement learning',
+      'TinyML',
+    ],
+    quests: TOWER_FLOOR.quests.map((q) => ({
+      id: q.id,
+      title: q.title,
+      summary: q.description,
+      xp: q.xp,
+      relic: q.relic,
+      evidenceHint: '',
+      steps: [],
+      references: q.references.map((label) => ({ label, url: null })),
+    })),
+    guardian: {
+      name: TOWER_FLOOR.guardianName,
+      intro: 'Aku tidak menilai jawabanmu. Aku hanya memantulkan apa yang sudah kamu lakukan. Jawablah dengan jujur.',
+      reflectionPrompts: [
+        { id: 'r1', text: 'Sistem nyata mana yang paling sering kamu bangun, rusakkan, dan perbaiki?' },
+        { id: 'r2', text: 'Konsep mana yang dulu kamu kira sudah paham tetapi ternyata belum?' },
+        { id: 'r3', text: 'Keputusan teknis mana yang kamu sesali, dan apa yang akan kamu lakukan berbeda?' },
+        { id: 'r4', text: 'Apa spesialisasi pilihanmu dan apa langkah konkretmu berikutnya?' },
+        { id: 'r5', text: 'Siapa yang akan kamu ajak belajar atau kamu ajari setelah ini?' },
+      ],
+    },
+    certificate: {
+      title: 'Piagam Penyelesai Peta Belajar',
+      honestNote: TOWER_FLOOR.subtitle,
+      closing: 'Perjalananmu baru dimulai.',
+    },
+  };
+}
+
+/**
+ * Live cache-backed Floor 6 content object.
+ * Starts populated with canonical structural metadata from TOWER_FLOOR so components and
+ * store migrations never crash before floor6.content.json finishes lazy loading; updated
+ * in-place the moment contentLoader resolves Floor 6.
+ */
+export const FLOOR6_CONTENT: Floor6ContentFile = buildInitialFloor6Fallback();
+
+export const TOWER_RELICS: TowerRelicMeta[] = TOWER_FLOOR.quests.map((q, idx) => ({
+  id: `relic-${q.id}`,
+  questId: q.id,
+  name: q.relic,
+  source: `Menara Master — Lantai Menara ${idx + 1}: ${q.title}`,
+  iconType: `tower-${q.id}`,
+  description: q.description,
+}));
+
+onContentFloorLoaded((floorId, data) => {
+  if (floorId === 6) {
+    const f6 = data as Floor6ContentFile;
+    Object.assign(FLOOR6_CONTENT, f6);
+    if (Array.isArray(f6.quests) && f6.quests.length > 0) {
+      TOWER_RELICS.splice(
+        0,
+        TOWER_RELICS.length,
+        ...f6.quests.map((q, idx) => ({
+          id: `relic-${q.id}`,
+          questId: q.id,
+          name: q.relic,
+          source: `Menara Master — Lantai Menara ${idx + 1}: ${q.title}`,
+          iconType: `tower-${q.id}`,
+          description: q.summary,
+        }))
+      );
+    }
+    return;
+  }
+
+  if ((floorId >= 1 && floorId <= 5) || floorId === 7) {
+    SPELLBOOK_FLOORS[floorId] = data as FloorContentFile;
+  }
+});
+
+// ============================================================================
+// Constants & Boss Potions
+// ============================================================================
 
 export const ECHO_BONUS_XP = 5;
 export const CRIT_ROOM_BONUS_RATE = 0.1; // +10% of room XP, once per room
@@ -127,67 +290,342 @@ export const DOJO_DAILY_XP_CAP = 20;
 export const INITIAL_BOSS_POTIONS = 2;
 export const FLOOR3_BOSS_POTIONS = 3;
 export const FLOOR5_BOSS_POTIONS = 3;
+export const DLC_BOSS_POTIONS = 3;
 export const MAX_HEARTS = 3;
 
 export function getInitialBossPotions(floorId: number): number {
   if (floorId === 3) return FLOOR3_BOSS_POTIONS;
   if (floorId === 5) return FLOOR5_BOSS_POTIONS;
+  if (floorId === 7) return DLC_BOSS_POTIONS;
   return INITIAL_BOSS_POTIONS;
 }
 
 export function getTotalBossPhases(floorId: number): number {
-  return SPELLBOOK_FLOORS[floorId]?.boss.phases.length ?? 6;
+  const floorData = getFloorContent(floorId);
+  if (floorData?.boss?.phases?.length) {
+    return floorData.boss.phases.length;
+  }
+  if (floorId === 3) return 7;
+  if (floorId === 4) return 5;
+  if (floorId === 5) return 8;
+  if (floorId === 7) return 5;
+  return 6;
 }
+
+// ============================================================================
+// Active Avatar Perks & Active Relic Effects Engine
+// ============================================================================
+
+export type CanonicalAvatarId = 'alchemist' | 'knight' | 'ranger' | 'tinker';
+
+export interface AvatarPerk {
+  id: CanonicalAvatarId;
+  aliasId: 'tensor-mage' | 'data-knight' | 'sensor-archer' | 'circuit-engineer';
+  avatarName: string;
+  perkName: string;
+  description: string;
+  freeFormulaPeekPerBoss: number;
+  reviewXpMultiplier: number;
+  battleHintShields: number;
+  extraBossPotions: number;
+}
+
+const TENSOR_MAGE_PERK: AvatarPerk = {
+  id: 'alchemist',
+  aliasId: 'tensor-mage',
+  avatarName: 'Penyihir Tensor',
+  perkName: 'Mata Grimoire',
+  description: '1× Intip Rumus Gratis di setiap pertarungan Bos tanpa mengurangi Ramuan Ingatan.',
+  freeFormulaPeekPerBoss: 1,
+  reviewXpMultiplier: 1,
+  battleHintShields: 0,
+  extraBossPotions: 0,
+};
+
+const DATA_KNIGHT_PERK: AvatarPerk = {
+  id: 'knight',
+  aliasId: 'data-knight',
+  avatarName: 'Ksatria Data',
+  perkName: 'Disiplin Ulasan',
+  description: '+50% XP Ulasan Harian (beserta batas harian lebih tinggi) untuk menjaga ingatan jangka panjang.',
+  freeFormulaPeekPerBoss: 0,
+  reviewXpMultiplier: 1.5,
+  battleHintShields: 0,
+  extraBossPotions: 0,
+};
+
+const SENSOR_ARCHER_PERK: AvatarPerk = {
+  id: 'ranger',
+  aliasId: 'sensor-archer',
+  avatarName: 'Pemanah Sensor',
+  perkName: 'Radar Petunjuk',
+  description: '+1 Perisai Petunjuk (Auto-Hint) otomatis pada setiap pertarungan ruangan.',
+  freeFormulaPeekPerBoss: 0,
+  reviewXpMultiplier: 1,
+  battleHintShields: 1,
+  extraBossPotions: 0,
+};
+
+const CIRCUIT_ENGINEER_PERK: AvatarPerk = {
+  id: 'tinker',
+  aliasId: 'circuit-engineer',
+  avatarName: 'Insinyur Sirkuit',
+  perkName: 'Kapasitor Cadangan',
+  description: '+1 Ramuan Ingatan ekstra di setiap pertarungan Bos.',
+  freeFormulaPeekPerBoss: 0,
+  reviewXpMultiplier: 1,
+  battleHintShields: 0,
+  extraBossPotions: 1,
+};
+
+/**
+ * Supports BOTH canonical roadmap avatar IDs (`alchemist`, `knight`, `ranger`, `tinker`)
+ * AND descriptive role aliases (`tensor-mage`, `data-knight`, `sensor-archer`, `circuit-engineer`).
+ */
+export const AVATAR_PERKS: Record<string, AvatarPerk> = {
+  alchemist: TENSOR_MAGE_PERK,
+  'tensor-mage': TENSOR_MAGE_PERK,
+  knight: DATA_KNIGHT_PERK,
+  'data-knight': DATA_KNIGHT_PERK,
+  ranger: SENSOR_ARCHER_PERK,
+  'sensor-archer': SENSOR_ARCHER_PERK,
+  tinker: CIRCUIT_ENGINEER_PERK,
+  'circuit-engineer': CIRCUIT_ENGINEER_PERK,
+};
+
+export function normalizeAvatarId(avatarId: string): CanonicalAvatarId {
+  const key = String(avatarId || '').trim().toLowerCase();
+  const perk = AVATAR_PERKS[key];
+  return perk ? perk.id : 'alchemist';
+}
+
+export function getAvatarPerk(avatarId: string): AvatarPerk {
+  const key = String(avatarId || '').trim().toLowerCase();
+  return AVATAR_PERKS[key] ?? TENSOR_MAGE_PERK;
+}
+
+export interface ActiveRelicEffectSource {
+  relicId: string;
+  effectSummary: string;
+}
+
+export interface ActiveRelicEffects {
+  extraMemoryPotions: number;
+  eliminationLensUses: number;
+  streakShieldEnabled: boolean;
+  bonusReviewXpPct: number;
+  activeSources: ActiveRelicEffectSource[];
+}
+
+interface RelicEffectDefinition {
+  extraMemoryPotions?: number;
+  eliminationLensUses?: number;
+  streakShieldEnabled?: boolean;
+  bonusReviewXpPct?: number;
+  summary: string;
+}
+
+const RELIC_EFFECT_CATALOG: Record<string, RelicEffectDefinition> = {
+  // Core Floor Boss Relics
+  'relic-boss-1': {
+    extraMemoryPotions: 1,
+    summary: '+1 Ramuan Ingatan di pertarungan Bos',
+  },
+  'relic-boss-2': {
+    eliminationLensUses: 1,
+    summary: '+1 Lensa Eliminasi (hapus 1 opsi pengecoh salah per Bos/Ruangan)',
+  },
+  'relic-boss-3': {
+    bonusReviewXpPct: 15,
+    summary: '+15% XP Ulasan Harian',
+  },
+  'relic-boss-4': {
+    extraMemoryPotions: 1,
+    summary: '+1 Ramuan Ingatan di pertarungan Bos',
+  },
+  'relic-boss-5': {
+    streakShieldEnabled: true,
+    summary: 'Mengaktifkan Perisai Streak Mingguan (lindungi jeda belajar hingga 2 hari, 1×/minggu)',
+  },
+  // DLC Floor 7 Boss Relic
+  'relic-boss-7': {
+    eliminationLensUses: 1,
+    bonusReviewXpPct: 10,
+    summary: '+1 Lensa Eliminasi & +10% XP Ulasan Harian',
+  },
+  // Floor 5 Guild Quest Relics
+  'relic-gq-21': {
+    bonusReviewXpPct: 5,
+    summary: '+5% XP Ulasan Harian',
+  },
+  'relic-gq-22': {
+    eliminationLensUses: 1,
+    summary: '+1 Lensa Eliminasi (hapus 1 opsi pengecoh salah)',
+  },
+  'relic-gq-23': {
+    bonusReviewXpPct: 5,
+    summary: '+5% XP Ulasan Harian',
+  },
+  'relic-gq-24': {
+    bonusReviewXpPct: 10,
+    summary: '+10% XP Ulasan Harian',
+  },
+  'relic-gq-25': {
+    streakShieldEnabled: true,
+    summary: 'Mengaktifkan Perisai Streak Mingguan',
+  },
+  'relic-gq-26': {
+    bonusReviewXpPct: 5,
+    summary: '+5% XP Ulasan Harian',
+  },
+  'relic-gq-27': {
+    bonusReviewXpPct: 5,
+    summary: '+5% XP Ulasan Harian',
+  },
+  'relic-gq-28': {
+    bonusReviewXpPct: 5,
+    summary: '+5% XP Ulasan Harian',
+  },
+  // Floor 6 Menara Master Tower Relics
+  'relic-m1': {
+    extraMemoryPotions: 1,
+    summary: '+1 Ramuan Ingatan di pertarungan Bos',
+  },
+  'relic-m2': {
+    bonusReviewXpPct: 10,
+    summary: '+10% XP Ulasan Harian',
+  },
+  'relic-m3': {
+    eliminationLensUses: 1,
+    summary: '+1 Lensa Eliminasi',
+  },
+  'relic-m4': {
+    bonusReviewXpPct: 5,
+    summary: '+5% XP Ulasan Harian',
+  },
+  'relic-m5': {
+    streakShieldEnabled: true,
+    summary: 'Mengaktifkan Perisai Streak Mingguan',
+  },
+  'relic-m6': {
+    bonusReviewXpPct: 5,
+    summary: '+5% XP Ulasan Harian',
+  },
+  'relic-m7': {
+    bonusReviewXpPct: 10,
+    summary: '+10% XP Ulasan Harian',
+  },
+};
+
+/**
+ * Computes combined fair educational combat & study perks from all owned relics.
+ * Caps prevent trivializing battles while making every earned relic genuinely meaningful.
+ */
+export function getActiveRelicEffects(relicIds: string[]): ActiveRelicEffects {
+  const uniqueRelics = Array.from(new Set(relicIds || []));
+  let extraMemoryPotions = 0;
+  let eliminationLensUses = 0;
+  let streakShieldEnabled = false;
+  let bonusReviewXpPct = 0;
+  const activeSources: ActiveRelicEffectSource[] = [];
+
+  for (const relicId of uniqueRelics) {
+    const def = RELIC_EFFECT_CATALOG[relicId];
+    if (!def) continue;
+    if (def.extraMemoryPotions) extraMemoryPotions += def.extraMemoryPotions;
+    if (def.eliminationLensUses) eliminationLensUses += def.eliminationLensUses;
+    if (def.streakShieldEnabled) streakShieldEnabled = true;
+    if (def.bonusReviewXpPct) bonusReviewXpPct += def.bonusReviewXpPct;
+    activeSources.push({ relicId, effectSummary: def.summary });
+  }
+
+  return {
+    extraMemoryPotions: Math.min(3, extraMemoryPotions),
+    eliminationLensUses: Math.min(3, eliminationLensUses),
+    streakShieldEnabled,
+    bonusReviewXpPct: Math.min(50, bonusReviewXpPct),
+    activeSources,
+  };
+}
+
+export function getEffectiveBossPotions(
+  floorId: number,
+  avatarId: string,
+  relicIds: string[],
+  bonusReviewPotions: number = 0
+): number {
+  const base = getInitialBossPotions(floorId);
+  const avatarBonus = getAvatarPerk(avatarId).extraBossPotions;
+  const relicBonus = getActiveRelicEffects(relicIds).extraMemoryPotions;
+  const reviewBonus = Math.max(0, Math.floor(bonusReviewPotions || 0));
+  return base + avatarBonus + relicBonus + reviewBonus;
+}
+
+// ============================================================================
+// Spell Visual Themes (34 unique WCAG AA >= 4.5:1 colors across Floors 1-5 & DLC 7)
+// ============================================================================
+
+export type SpellAnimStyle =
+  | 'beam'
+  | 'orbs'
+  | 'lightning'
+  | 'grid'
+  | 'spiral'
+  | 'code'
+  | 'roots'
+  | 'leaves'
+  | 'prisms'
+  | 'forge'
+  | 'constellation'
+  | 'synapse'
+  | 'tensor'
+  | 'kernel'
+  | 'sequence'
+  | 'attention'
+  | 'schedule'
+  | 'pipeline'
+  | 'quantize'
+  | 'edge'
+  | 'compass'
+  | 'lens'
+  | 'circuit'
+  | 'scale'
+  | 'shield'
+  | 'mic'
+  | 'map'
+  | 'vault';
 
 export interface SpellVisualTheme {
   spellId: string;
-  floorId: 1 | 2 | 3 | 4 | 5;
+  floorId: 1 | 2 | 3 | 4 | 5 | 7;
   color: string;
   bgColor: string;
-  animStyle:
-    | 'beam'
-    | 'orbs'
-    | 'lightning'
-    | 'grid'
-    | 'spiral'
-    | 'code'
-    | 'roots'
-    | 'leaves'
-    | 'prisms'
-    | 'forge'
-    | 'constellation'
-    | 'synapse'
-    | 'tensor'
-    | 'kernel'
-    | 'sequence'
-    | 'attention'
-    | 'schedule'
-    | 'pipeline'
-    | 'quantize'
-    | 'edge';
+  animStyle: SpellAnimStyle;
   runeSymbol: string;
 }
 
 /**
- * 20 distinct spell colors across Floors 1-4:
- * Floor 1 (s1..s6): #38d864, #3ac5eb, #f5b935, #9b5de5, #e83b47, #f4f1ea
- * Floor 2 (s7..s11): #1d8a3d, #a87312, #94a3b8, #64748b, #5c4e99
- * Floor 3 (s12..s17): #b3aad1, #941923, #0284c7, #b45309, #fcd34d, #7e22ce
- * Floor 4 (s18..s20): #0891b2, #2dd4bf, #fb923c
+ * 34 distinct high-contrast (WCAG AA >= 4.5:1 on dark panels) spell themes:
+ * - Floor 1 (s1..s6)
+ * - Floor 2 (s7..s11): Fixed s8..s10 runes & brightened WCAG colors
+ * - Floor 3 (s12..s17): Brightened WCAG colors (s13, s14, s15, s17)
+ * - Floor 4 (s18..s20)
+ * - Floor 5 (s21..s28): Dedicated animStyles (compass/lens/circuit/scale/shield/mic/map/vault)
+ * - DLC Floor 7 (s29..s34): GenAI, Modern LLMs, RAG, Agents, PEFT/Diffusion & RL/Security
  */
 export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s1: {
     spellId: 's1',
     floorId: 1,
-    color: '#38d864', // Emerald Green
+    color: '#38d864',
     bgColor: '#0a1714',
     animStyle: 'beam',
-    runeSymbol: '% / y=mx+c',
+    runeSymbol: '% / y=mx+c · e^x',
   },
   s2: {
     spellId: 's2',
     floorId: 1,
-    color: '#3ac5eb', // Arcane Cyan
+    color: '#3ac5eb',
     bgColor: '#0d1b2a',
     animStyle: 'orbs',
     runeSymbol: 'P(A|B)',
@@ -195,23 +633,23 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s3: {
     spellId: 's3',
     floorId: 1,
-    color: '#f5b935', // Torchlight Amber Gold
+    color: '#f5b935',
     bgColor: '#291324',
     animStyle: 'lightning',
-    runeSymbol: 'p < α',
+    runeSymbol: 'p < α · CI',
   },
   s4: {
     spellId: 's4',
     floorId: 1,
-    color: '#9b5de5', // Mystic Amethyst Purple
+    color: '#a86ef0',
     bgColor: '#16112b',
     animStyle: 'grid',
-    runeSymbol: 'A·v = λv',
+    runeSymbol: 'A·v = λv · SVD',
   },
   s5: {
     spellId: 's5',
     floorId: 1,
-    color: '#e83b47', // Crimson Flame Red
+    color: '#f25560',
     bgColor: '#291324',
     animStyle: 'spiral',
     runeSymbol: 'θ − η∇L',
@@ -219,7 +657,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s6: {
     spellId: 's6',
     floorId: 1,
-    color: '#f4f1ea', // Starlight Parchment Ivory
+    color: '#f4f1ea',
     bgColor: '#1f193d',
     animStyle: 'code',
     runeSymbol: 'df.groupby',
@@ -227,7 +665,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s7: {
     spellId: 's7',
     floorId: 2,
-    color: '#1d8a3d', // Deep Forest Moss Green
+    color: '#4ade80',
     bgColor: '#0a1714',
     animStyle: 'roots',
     runeSymbol: 'Train|Val|Test',
@@ -235,31 +673,31 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s8: {
     spellId: 's8',
     floorId: 2,
-    color: '#a87312', // Aged Bark Amber Bronze
+    color: '#e5a93c',
     bgColor: '#241909',
     animStyle: 'leaves',
-    runeSymbol: 'F1 = 2PR/(P+R)',
+    runeSymbol: 'ŷ=wx+b · σ(z)',
   },
   s9: {
     spellId: 's9',
     floorId: 2,
-    color: '#94a3b8', // Runic Silver Steel
+    color: '#94a3b8',
     bgColor: '#121b28',
     animStyle: 'prisms',
-    runeSymbol: 'σ(z) · Gini',
+    runeSymbol: 'F1 · ROC/PR-AUC',
   },
   s10: {
     spellId: 's10',
     floorId: 2,
-    color: '#64748b', // Ironwood Slate
+    color: '#cbd5e1',
     bgColor: '#161e29',
     animStyle: 'forge',
-    runeSymbol: 'z = (x−μ)/s',
+    runeSymbol: 'Gini · H(p) · SVM',
   },
   s11: {
     spellId: 's11',
     floorId: 2,
-    color: '#5c4e99', // Twilight Indigo Cluster
+    color: '#a78bfa',
     bgColor: '#16112b',
     animStyle: 'constellation',
     runeSymbol: 'K-Means · PC1',
@@ -267,7 +705,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s12: {
     spellId: 's12',
     floorId: 3,
-    color: '#b3aad1', // Lavender Synapse Mist
+    color: '#b3aad1',
     bgColor: '#1a142e',
     animStyle: 'synapse',
     runeSymbol: 'z = w·x+b · ReLU',
@@ -275,7 +713,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s13: {
     spellId: 's13',
     floorId: 3,
-    color: '#941923', // Torch Ember Ruby
+    color: '#fb7185',
     bgColor: '#260d14',
     animStyle: 'tensor',
     runeSymbol: 'zero_grad · step',
@@ -283,7 +721,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s14: {
     spellId: 's14',
     floorId: 3,
-    color: '#0284c7', // Kernel Azure Pulse
+    color: '#60a5fa',
     bgColor: '#0c1f33',
     animStyle: 'kernel',
     runeSymbol: 'Conv2D · Pool',
@@ -291,7 +729,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s15: {
     spellId: 's15',
     floorId: 3,
-    color: '#b45309', // Temporal Chrono Copper
+    color: '#fbbf24',
     bgColor: '#241509',
     animStyle: 'sequence',
     runeSymbol: 'h_t = tanh(Wh)',
@@ -299,7 +737,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s16: {
     spellId: 's16',
     floorId: 3,
-    color: '#fcd34d', // Solar Attention Gold
+    color: '#fcd34d',
     bgColor: '#261f0a',
     animStyle: 'attention',
     runeSymbol: 'softmax(QK^T/√d)',
@@ -307,7 +745,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s17: {
     spellId: 's17',
     floorId: 3,
-    color: '#7e22ce', // Deep Arcane Violet
+    color: '#c084fc',
     bgColor: '#1b0d2e',
     animStyle: 'schedule',
     runeSymbol: 'AdamW · CosineLR',
@@ -315,7 +753,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s18: {
     spellId: 's18',
     floorId: 4,
-    color: '#0891b2', // Telemetry Deep Cyan
+    color: '#22d3ee',
     bgColor: '#08202b',
     animStyle: 'pipeline',
     runeSymbol: 'API · Drift · RPS',
@@ -323,7 +761,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s19: {
     spellId: 's19',
     floorId: 4,
-    color: '#2dd4bf', // Silicon Quant Aqua
+    color: '#2dd4bf',
     bgColor: '#092424',
     animStyle: 'quantize',
     runeSymbol: 'FP32 → INT8 · KB',
@@ -331,7 +769,7 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s20: {
     spellId: 's20',
     floorId: 4,
-    color: '#fb923c', // Sensor Beacon Orange
+    color: '#fb923c',
     bgColor: '#281508',
     animStyle: 'edge',
     runeSymbol: 'Σ t_tahap ≤ batas',
@@ -339,68 +777,121 @@ export const SPELL_VISUALS: Record<string, SpellVisualTheme> = {
   s21: {
     spellId: 's21',
     floorId: 5,
-    color: '#f43f5e', // Crimson Rose Git
+    color: '#f43f5e',
     bgColor: '#280a14',
-    animStyle: 'code',
+    animStyle: 'compass',
     runeSymbol: 'git commit · pytest',
   },
   s22: {
     spellId: 's22',
     floorId: 5,
-    color: '#10b981', // Viridian Data Lens
+    color: '#10b981',
     bgColor: '#06241b',
-    animStyle: 'prisms',
+    animStyle: 'lens',
     runeSymbol: 'w_k = N/(K·N_k)',
   },
   s23: {
     spellId: 's23',
     floorId: 5,
-    color: '#f97316', // Tangerine Circuit Copper
+    color: '#f97316',
     bgColor: '#291205',
-    animStyle: 'lightning',
+    animStyle: 'circuit',
     runeSymbol: 'ADC 2^N · MQTT QoS',
   },
   s24: {
     spellId: 's24',
     floorId: 5,
-    color: '#c084fc', // Amethyst Honest Scale
+    color: '#d8b4fe',
     bgColor: '#1f0d2e',
-    animStyle: 'grid',
+    animStyle: 'scale',
     runeSymbol: 'Δ% Baseline · Seed',
   },
   s25: {
     spellId: 's25',
     floorId: 5,
-    color: '#eab308', // Amber Backup Shield
+    color: '#eab308',
     bgColor: '#261d05',
-    animStyle: 'forge',
+    animStyle: 'shield',
     runeSymbol: 'P(A∩B) = P(A)·P(B)',
   },
   s26: {
     spellId: 's26',
     floorId: 5,
-    color: '#ec4899', // Magenta Stage Mic
+    color: '#ec4899',
     bgColor: '#290a1d',
-    animStyle: 'beam',
+    animStyle: 'mic',
     runeSymbol: '10m Pitch · Q&A',
   },
   s27: {
     spellId: 's27',
     floorId: 5,
-    color: '#38bdf8', // Sky Scope Map
+    color: '#38bdf8',
     bgColor: '#082032',
-    animStyle: 'schedule',
+    animStyle: 'map',
     runeSymbol: 'MVP · Jam × (1−buf)',
   },
   s28: {
     spellId: 's28',
     floorId: 5,
-    color: '#84cc16', // Lime Security Lock
+    color: '#84cc16',
     bgColor: '#162407',
-    animStyle: 'constellation',
+    animStyle: 'vault',
     runeSymbol: 'TLS · OWASP IoT',
   },
+  // Optional DLC Floor 7 Spells (s29..s34)
+  s29: {
+    spellId: 's29',
+    floorId: 7,
+    color: '#67e8f9',
+    bgColor: '#07222b',
+    animStyle: 'constellation',
+    runeSymbol: 'BPE · cos(u,v)',
+  },
+  s30: {
+    spellId: 's30',
+    floorId: 7,
+    color: '#fde047',
+    bgColor: '#292206',
+    animStyle: 'attention',
+    runeSymbol: 'T · top-p · DPO',
+  },
+  s31: {
+    spellId: 's31',
+    floorId: 7,
+    color: '#86efac',
+    bgColor: '#072315',
+    animStyle: 'lens',
+    runeSymbol: 'RAG · Top-k · Cite',
+  },
+  s32: {
+    spellId: 's32',
+    floorId: 7,
+    color: '#fdba74',
+    bgColor: '#2a1608',
+    animStyle: 'pipeline',
+    runeSymbol: 'ReAct · MCP · Max',
+  },
+  s33: {
+    spellId: 's33',
+    floorId: 7,
+    color: '#f0abfc',
+    bgColor: '#270b2c',
+    animStyle: 'quantize',
+    runeSymbol: 'W+BA · Denoise',
+  },
+  s34: {
+    spellId: 's34',
+    floorId: 7,
+    color: '#fca5a5',
+    bgColor: '#2a0d12',
+    animStyle: 'shield',
+    runeSymbol: 'ε-greedy · OWASP',
+  },
 };
+
+// ============================================================================
+// Pure Mini-Lab Math Helpers
+// ============================================================================
 
 export interface NeuronMiniLabResult {
   z: number;
@@ -515,14 +1006,18 @@ export function computeLatencyMiniLab(
   };
 }
 
+// ============================================================================
+// Dynamic Cache-Backed Content Accessors
+// ============================================================================
+
 export function getNumericTopicId(topicId: string | number): number | null {
   if (typeof topicId === 'number') {
-    return topicId >= 1 && topicId <= 28 ? topicId : null;
+    return Number.isInteger(topicId) && topicId >= 1 && topicId <= 34 ? topicId : null;
   }
-  const match = /^topic-(\d+)$/.exec(topicId);
+  const match = /^topic-(\d+)$/.exec(String(topicId).trim()) || /^(\d+)$/.exec(String(topicId).trim());
   if (!match) return null;
   const num = Number(match[1]);
-  return num >= 1 && num <= 28 ? num : null;
+  return num >= 1 && num <= 34 ? num : null;
 }
 
 export function getRoadmapTopicId(numericTopicId: number): string {
@@ -530,16 +1025,29 @@ export function getRoadmapTopicId(numericTopicId: number): string {
 }
 
 export function getFloorForTopicNumber(numericTopicId: number): number {
-  if (numericTopicId >= 1 && numericTopicId <= 6) return 1;
-  if (numericTopicId >= 7 && numericTopicId <= 11) return 2;
-  if (numericTopicId >= 12 && numericTopicId <= 17) return 3;
-  if (numericTopicId >= 18 && numericTopicId <= 20) return 4;
-  if (numericTopicId >= 21 && numericTopicId <= 28) return 5;
-  return 1;
+  return inferFloorIdFromTopicNumber(numericTopicId) ?? 1;
 }
 
 export function getFloorContent(floorId: number): FloorContentFile | undefined {
-  return SPELLBOOK_FLOORS[floorId];
+  const cached = SPELLBOOK_FLOORS[floorId] ?? (getCachedFloorContent(floorId) as FloorContentFile | null);
+  if (cached && floorId !== 6) {
+    return cached;
+  }
+  if ((floorId >= 1 && floorId <= 5) || floorId === 7) {
+    triggerFloorPreload(floorId);
+  }
+  return undefined;
+}
+
+export function getFloor6Content(): Floor6ContentFile {
+  if (!getCachedFloorContent(6)) {
+    triggerFloorPreload(6);
+  }
+  return FLOOR6_CONTENT;
+}
+
+export function getFloorBoss(floorId: number): FloorContentFile['boss'] | undefined {
+  return getFloorContent(floorId)?.boss;
 }
 
 export function getTopicContent(
@@ -547,8 +1055,17 @@ export function getTopicContent(
 ): (SpellbookTopicContent & { floorId: number }) | undefined {
   const numId = getNumericTopicId(topicId);
   if (numId === null) return undefined;
-  for (const [floorKey, floorData] of Object.entries(SPELLBOOK_FLOORS)) {
+  const targetFloor = getFloorForTopicNumber(numId);
+  const floorData = getFloorContent(targetFloor);
+  if (floorData) {
     const found = floorData.topics.find((t) => t.topicId === numId);
+    if (found) {
+      return { ...found, floorId: targetFloor };
+    }
+  }
+  // Fallback scan across all loaded floors
+  for (const [floorKey, loadedFloor] of Object.entries(SPELLBOOK_FLOORS)) {
+    const found = loadedFloor.topics.find((t) => t.topicId === numId);
     if (found) {
       return { ...found, floorId: Number(floorKey) };
     }
@@ -557,7 +1074,7 @@ export function getTopicContent(
 }
 
 /**
- * Backward-compatible alias that returns Spellbook topic content for Floor 1-5 topics (1..28).
+ * Backward-compatible alias that returns Spellbook topic content for Floor 1-5 & DLC topics (1..34).
  */
 export function getFloor1TopicContent(
   topicId: string | number
@@ -572,8 +1089,8 @@ export interface EnrichedSpell extends Floor1Spell {
   summary: string;
 }
 
-export function getSpellsByFloor(floorId: 1 | 2 | 3 | 4 | 5): EnrichedSpell[] {
-  const floorData = SPELLBOOK_FLOORS[floorId];
+export function getSpellsByFloor(floorId: 1 | 2 | 3 | 4 | 5 | 7): EnrichedSpell[] {
+  const floorData = getFloorContent(floorId);
   if (!floorData) return [];
   return floorData.topics.map((t) => ({
     ...t.spell,
@@ -584,14 +1101,25 @@ export function getSpellsByFloor(floorId: 1 | 2 | 3 | 4 | 5): EnrichedSpell[] {
   }));
 }
 
-export function getAllSpells(): EnrichedSpell[] {
-  return [
+export function getAllSpells(includeDlc: boolean = false): EnrichedSpell[] {
+  if (!areAllCoreFloorsLoaded()) {
+    void ensureAllFloorsLoaded();
+  }
+  const core: EnrichedSpell[] = [
     ...getSpellsByFloor(1),
     ...getSpellsByFloor(2),
     ...getSpellsByFloor(3),
     ...getSpellsByFloor(4),
     ...getSpellsByFloor(5),
   ];
+  if (includeDlc) {
+    return [...core, ...getSpellsByFloor(7)];
+  }
+  return core;
+}
+
+export function getAllSpellsWithDlc(): EnrichedSpell[] {
+  return getAllSpells(true);
 }
 
 export function getAllFloor1Spells(): EnrichedSpell[] {
@@ -637,10 +1165,6 @@ export function shuffleOptionsByIdentity(
   return mapped;
 }
 
-/**
- * Helper to pick 1 question from a candidate list of topics using Dojo weighting:
- * weight = max(1, 1 + 2*wrongCount - correctStreak)
- */
 function pickWeightedEchoQuestion(
   topics: { topic: SpellbookTopicContent; floorId: number }[],
   questionStats: Record<string, QuestionStat>,
@@ -679,14 +1203,7 @@ function pickWeightedEchoQuestion(
 }
 
 /**
- * Builds the battle question deck for a Spellbook room (Floor 1 or Floor 2):
- * - 5 questions from the room's topic (shuffled)
- * - Plus 1 "Gema Masa Lalu" echo question:
- *   - Floor 1: drawn from previously defeated Floor 1 topics.
- *   - Floor 2+: drawn from defeated topics of EARLIER floors with 60% probability
- *     and from defeated topics of the CURRENT floor with 40% probability
- *     (falling back to whichever pool has defeated topics available),
- *     weighted by the Dojo formula weight = max(1, 1 + 2*wrongCount - correctStreak).
+ * Builds the battle question deck for a Spellbook room (Floors 1-5 & DLC Floor 7).
  */
 export function buildBattleDeck(
   topicId: string | number,
@@ -700,7 +1217,6 @@ export function buildBattleDeck(
   const currentFloorId = topicContent.floorId;
   const currentRoadmapId = getRoadmapTopicId(topicContent.topicId);
 
-  // Prepare and shuffle the 5 topic questions
   const baseQuestions: PreparedBattleQuestion[] = topicContent.quiz.map((q) => ({
     id: q.id,
     topicId: topicContent.topicId,
@@ -722,7 +1238,6 @@ export function buildBattleDeck(
     baseQuestions[j] = tmp;
   }
 
-  // Separate defeated candidate topics into earlierFloors vs currentFloor vs allDefeatedTopics
   const earlierFloorTopics: { topic: SpellbookTopicContent; floorId: number }[] = [];
   const currentFloorTopics: { topic: SpellbookTopicContent; floorId: number }[] = [];
   const allDefeatedTopics: { topic: SpellbookTopicContent; floorId: number }[] = [];
@@ -744,13 +1259,10 @@ export function buildBattleDeck(
   }
 
   let chosenPool: { topic: SpellbookTopicContent; floorId: number }[] = [];
-  if (currentFloorId === 5) {
-    // Floor 5 Guild Hall echo rule: draw from ALL defeated topics of ANY floor (1-5).
-    // If nothing has been defeated yet, skip the echo (5 questions total).
+  if (currentFloorId === 5 || currentFloorId === 7) {
     chosenPool = allDefeatedTopics;
   } else if (currentFloorId >= 2) {
     if (earlierFloorTopics.length > 0 && currentFloorTopics.length > 0) {
-      // 60% probability earlier floors, 40% probability current floor
       chosenPool = rng() < 0.6 ? earlierFloorTopics : currentFloorTopics;
     } else if (earlierFloorTopics.length > 0) {
       chosenPool = earlierFloorTopics;
@@ -788,16 +1300,12 @@ export function buildBattleDeck(
     ),
   };
 
-  // Insert echo question at a random position (0..baseQuestions.length)
   const insertIdx = Math.floor(rng() * (baseQuestions.length + 1));
   const result = [...baseQuestions];
   result.splice(insertIdx, 0, echoQuestion);
   return result;
 }
 
-/**
- * Backward-compatible wrapper for buildBattleDeck.
- */
 export function buildFloor1BattleDeck(
   topicId: string | number,
   completedRoomIds: string[],
@@ -807,11 +1315,6 @@ export function buildFloor1BattleDeck(
   return buildBattleDeck(topicId, completedRoomIds, questionStats, rng);
 }
 
-/**
- * Evaluates Spellbook battle pass/fail:
- * Pass = at least 4 of the 5 topic questions correct, AND self-assessment checkbox ticked.
- * Echo question never affects pass/fail.
- */
 export function evaluateFloor1Battle(
   topicCorrectCount: number,
   topicTotalCount: number = 5
@@ -822,9 +1325,6 @@ export function evaluateFloor1Battle(
   return { passedQuiz, scorePercent };
 }
 
-/**
- * Critical-hit XP bonus: +10% of room XP, applied once per room.
- */
 export function calculateRoomCritBonusXP(
   baseRoomXP: number,
   critBonusAlreadyClaimed: boolean
@@ -862,16 +1362,16 @@ export function updateQuestionStat(
   };
 }
 
-/**
- * Selects up to 8 questions from defeated Floor 1 & Floor 2 topics, weighted by history:
- * weight = max(1, 1 + 2*wrongCount - correctStreak)
- */
 export function buildDojoQuestionSet(
   completedRoomIds: string[],
   questionStats: Record<string, QuestionStat>,
   maxQuestions: number = 8,
   rng: () => number = Math.random
 ): (PreparedBattleQuestion & { weight: number })[] {
+  if (!areAllCoreFloorsLoaded()) {
+    void ensureAllFloorsLoaded();
+  }
+
   const pool: {
     topic: SpellbookTopicContent;
     floorId: number;
@@ -929,106 +1429,38 @@ export function buildDojoQuestionSet(
   return selected;
 }
 
-/**
- * Boss variant selection rule:
- * "Use variant A first, B after a miss, and alternate on later retries."
- */
 export function getNextBossVariantIndex(previousVariantIndex?: number): 0 | 1 {
-  if (previousVariantIndex === undefined) return 0; // Variant A first
-  return previousVariantIndex === 0 ? 1 : 0; // Alternate A <-> B
+  if (previousVariantIndex === undefined) return 0;
+  return previousVariantIndex === 0 ? 1 : 0;
 }
 
-/**
- * Boss faint recovery rule:
- * "At 0 hearts: faint, hearts refill, the boss regains one segment (never above full), then retry."
- */
 export function recoverBossAfterFaint(clearedPhases: number[]): number[] {
   if (clearedPhases.length === 0) return [];
   return clearedPhases.slice(0, clearedPhases.length - 1);
 }
 
 // ============================================================================
-// Floor 6 ("Menara Master") Types, Content & Pure Logic
+// Floor 6 Pure Logic Helpers
 // ============================================================================
 
-export interface Floor6QuestStep {
-  id: string;
-  text: string;
-}
-
-export interface Floor6Quest {
-  id: string;
-  title: string;
-  summary: string;
-  xp: number;
-  relic: string;
-  evidenceHint: string;
-  steps: Floor6QuestStep[];
-  references: Floor1Reference[];
-}
-
-export interface Floor6ReflectionPrompt {
-  id: string;
-  text: string;
-}
-
-export interface Floor6ContentFile {
-  reviewStatus: string;
-  floor: number;
-  stepsAreSuggestions: boolean;
-  intro: string;
-  specializationNote: string;
-  specializations: string[];
-  quests: Floor6Quest[];
-  guardian: {
-    name: string;
-    intro: string;
-    reflectionPrompts: Floor6ReflectionPrompt[];
-  };
-  certificate: {
-    title: string;
-    honestNote: string;
-    closing: string;
-  };
-}
-
-export const FLOOR6_CONTENT: Floor6ContentFile = floor6ContentRaw as Floor6ContentFile;
-
-export type TowerQuestStatus = 'Belum dimulai' | 'Berjalan' | 'Selesai';
-
-export interface TowerRelicMeta {
-  id: string;
-  questId: string;
-  name: string;
-  source: string;
-  iconType: string;
-  description: string;
-}
-
-export const TOWER_RELICS: TowerRelicMeta[] = FLOOR6_CONTENT.quests.map((q, idx) => ({
-  id: `relic-${q.id}`,
-  questId: q.id,
-  name: q.relic,
-  source: `Menara Master — Lantai Menara ${idx + 1}: ${q.title}`,
-  iconType: `tower-${q.id}`,
-  description: q.summary,
-}));
-
 export function getTowerRelicId(questId: string): string {
-  return `relic-${questId}`;
+  const norm = normalizeTowerQuestId(questId) || questId;
+  return `relic-${norm}`;
 }
 
 export function getTowerQuestById(questId: string): Floor6Quest | undefined {
-  return FLOOR6_CONTENT.quests.find((q) => q.id === questId);
+  const norm = normalizeTowerQuestId(questId) || questId;
+  return getFloor6Content().quests.find((q) => q.id === norm);
 }
 
 export function getTowerQuestStepProgress(
   questId: string,
   towerSteps: Record<string, Record<string, boolean>>
 ): { ticked: number; total: number } {
-  const quest = getTowerQuestById(questId);
+  const norm = normalizeTowerQuestId(questId) || questId;
+  const quest = getTowerQuestById(norm);
   if (!quest) return { ticked: 0, total: 0 };
-  const stepMap = towerSteps[questId] || {};
+  const stepMap = towerSteps[norm] || {};
   const ticked = quest.steps.filter((s) => Boolean(stepMap[s.id])).length;
   return { ticked, total: quest.steps.length };
 }
@@ -1038,65 +1470,52 @@ export function getTowerQuestStatus(
   towerSteps: Record<string, Record<string, boolean>>,
   towerCompleted: string[]
 ): TowerQuestStatus {
-  if (towerCompleted.includes(questId)) {
+  const norm = normalizeTowerQuestId(questId) || questId;
+  if (towerCompleted.includes(norm)) {
     return 'Selesai';
   }
-  const { ticked } = getTowerQuestStepProgress(questId, towerSteps);
+  const { ticked } = getTowerQuestStepProgress(norm, towerSteps);
   if (ticked > 0) {
     return 'Berjalan';
   }
   return 'Belum dimulai';
 }
 
-/**
- * Ticking step m6s3 ("Pilih satu spesialisasi di aplikasi ini (tersimpan di perangkatmu)")
- * is allowed only after a specialization is chosen.
- */
 export function canTickTowerStep(
   questId: string,
   stepId: string,
   specialization: string | null
 ): boolean {
-  if (questId === 'm6' && stepId === 'm6s3') {
+  const norm = normalizeTowerQuestId(questId) || questId;
+  if (norm === 'm6' && stepId === 'm6s3') {
     return Boolean(specialization && specialization.trim().length > 0);
   }
   return true;
 }
 
-/**
- * Checks if a Floor 6 quest can be marked complete:
- * - Not already completed
- * - All steps for the quest are ticked
- * - For m6, specialization must also be non-empty
- */
 export function canCompleteTowerQuest(
   questId: string,
   towerSteps: Record<string, Record<string, boolean>>,
   towerCompleted: string[],
   specialization: string | null
 ): boolean {
-  if (towerCompleted.includes(questId)) return false;
-  const quest = getTowerQuestById(questId);
-  if (!quest) return false;
-  if (questId === 'm6' && (!specialization || !specialization.trim())) {
+  const norm = normalizeTowerQuestId(questId) || questId;
+  if (towerCompleted.includes(norm)) return false;
+  const quest = getTowerQuestById(norm);
+  if (!quest || quest.steps.length === 0) return false;
+  if (norm === 'm6' && (!specialization || !specialization.trim())) {
     return false;
   }
-  const stepMap = towerSteps[questId] || {};
+  const stepMap = towerSteps[norm] || {};
   return quest.steps.every((s) => Boolean(stepMap[s.id]));
 }
 
-/**
- * Cermin Puncak unlocks when all 7 Floor 6 quests are completed.
- */
 export function canUnlockCerminPuncak(towerCompleted: string[]): boolean {
-  return FLOOR6_CONTENT.quests.every((q) => towerCompleted.includes(q.id));
+  return getFloor6Content().quests.every((q) => towerCompleted.includes(q.id));
 }
 
-/**
- * Checks whether all 5 reflection prompts have non-empty answers.
- */
 export function areAllReflectionsAnswered(reflections: Record<string, string>): boolean {
-  return FLOOR6_CONTENT.guardian.reflectionPrompts.every(
+  return getFloor6Content().guardian.reflectionPrompts.every(
     (p) => typeof reflections[p.id] === 'string' && reflections[p.id].trim().length > 0
   );
 }
@@ -1117,12 +1536,8 @@ export interface CertificateSummaryInput {
   issuedDateFormatted: string;
 }
 
-/**
- * Builds the plain-text summary for "Salin ringkasan" on the Certificate ("Piagam").
- * Uses exact certificate.title, certificate.honestNote, and certificate.closing from floor6.content.json.
- */
 export function formatCertificateSummaryText(input: CertificateSummaryInput): string {
-  const cert = FLOOR6_CONTENT.certificate;
+  const cert = getFloor6Content().certificate;
   const specText =
     input.specialization && input.specialization.trim()
       ? input.specialization.trim()
@@ -1143,41 +1558,45 @@ export function formatCertificateSummaryText(input: CertificateSummaryInput): st
   ].join('\n');
 }
 
+// ============================================================================
+// Monster Dialogues (Floors 1-5 & DLC Floor 7 — Topic 8-10 swap FIXED!)
+// ============================================================================
+
 const MONSTER_DIALOGUE_BY_TOPIC: Record<string, string> = {
   'topic-1':
-    'Hahaha! Banyak petualang tersesat saat melihat rumus panjang, padahal rahasianya hanya menyederhanakan pecahan dan membaca kemiringan grafik!',
+    'Hahaha! Banyak petualang tersesat saat melihat rumus panjang, padahal rahasianya hanya menyederhanakan pecahan, fungsi, eksponensial, dan logaritma!',
   'topic-2':
     'Jangan tertipu oleh angka rata-rata semata! Buktikan dulu apakah kamu tahu cara memperbarui peluang lewat Teorema Bayes saat bukti baru muncul!',
   'topic-3':
     'Nilai p-value kecil sering disalahartikan oleh pemula yang terburu-buru! Beranikah kamu menjelaskan maknanya tanpa terjebak ilusi kebetulan?',
   'topic-4':
-    'Setiap baris dan kolom di tubuhku adalah ruang vektor! Jika kamu tak paham mengapa matriks dikalikan, langkahmu di dunia ML akan terhenti di sini!',
+    'Setiap baris dan kolom di tubuhku adalah ruang vektor! Jika kamu tak paham mengapa matriks dikalikan dan bagaimana SVD memampatkan ruang, langkahmu akan terhenti di sini!',
   'topic-5':
     'Rasakan curamnya lereng fungsi ini! Tanpa arah gradien dan aturan rantai, kamu hanya akan berputar-putar di puncak bukit error!',
   'topic-6':
-    'Tabel dataku penuh nilai kosong dan angka berantakan! Bersihkan aku dengan NumPy dan pandas, lalu tunjukkan wujud asliku lewat grafik matplotlib!',
+    'Tabel dataku penuh nilai kosong dan angka berantakan! Bersihkan aku dengan Python, NumPy, dan pandas, lalu tunjukkan wujud asliku lewat grafik matplotlib!',
   'topic-7':
-    'Akar-akarku membelah tanah menjadi kawasan latih, validasi, dan uji yang tak boleh saling bocor! Beranikah kau melangkah tanpa mengintip masa depan?',
+    'Akar-akarku membelah tanah menjadi kawasan latih, validasi, dan uji yang tak boleh saling bocor! Bersihkan dan skalakan fitur tanpa mengintip data uji!',
   'topic-8':
-    'Di hutan yang timpang ini, akurasi semu hanyalah fatamorgana daun kering! Tunjukkan keseimbangan presisi dan recall-mu sebelum melintas!',
+    'Garis lurusku memprediksi angka dan kurva sigmoid-ku menekan skor bebas menjadi peluang 0 hingga 1! Buktikan kau paham fungsi loss, gradient descent, dan koefisien sebelum melintas!',
   'topic-9':
-    'Setiap dahan di tubuhku bercabang mengikuti penurunan impuritas Gini! Tebaslah ambang batas keputusanku jika kau paham rahasia kurva sigmoid!',
+    'Di hutan yang timpang ini, akurasi semu hanyalah fatamorgana daun kering! Timbang presisi, recall, F1, PR-AUC, dan diagnosis overfitting dari kurva latih vs uji!',
   'topic-10':
-    'Kayu mentah takkan menjadi perisai kokoh tanpa pembersihan dan penyetaraan skala! Hanya fitur yang diolah tanpa kebocoran yang sanggup menembus kulitku!',
+    'Setiap dahanku bercabang mengikuti penurunan impuritas Gini dan Entropi, dijaga margin lebar SVM serta kekuatan ensemble boosting! Pilih model yang tepat dan jelaskan alasannya!',
   'topic-11':
     'Tanpa label penunjuk jalan, gugus-gugus spora di rimba ini berkumpul menurut jarak terdekat! Temukan pusat klaster dan sumbu variansi utamaku!',
   'topic-12':
-    'Denyut sinapsisku memadukan bobot dan bias sebelum membangkitkan gerbang aktivasi non-linear! Tanpa aktivasi yang tepat, lapisanku hanyalah bayangan garis lurus biasa!',
+    'Denyut sinapsisku memadukan bobot dan bias sebelum membangkitkan gerbang aktivasi non-linear! Tanpa aktivasi dan backprop yang tepat, lapisanku hanyalah bayangan garis lurus biasa!',
   'topic-13':
-    'Aliran gradien di tubuhku tak pernah lupa dijumlahkan jika kau lalai mengosongkannya! Tunjukkan ritme lima langkah latihan PyTorch sebelum melangkah lebih dalam!',
+    'Aliran gradien di tubuhku tak pernah lupa dijumlahkan jika kau lalai mengosongkannya! Tunjukkan ritme training loop PyTorch sebelum melangkah lebih dalam!',
   'topic-14':
-    'Mataku memindai setiap petak piksel dengan filter lokal yang berbagi bobot di seluruh ruang! Bisakah kau menghitung ukuran peta fiturku setelah melintasi stride dan pooling?',
+    'Mataku memindai setiap petak piksel dengan filter lokal dan jalur pintas ResNet! Bisakah kau menghitung ukuran peta fiturku setelah melintasi stride dan pooling?',
   'topic-15':
     'Ingatanku mengalir dari langkah waktu ke langkah waktu melalui keadaan tersembunyi yang berantai! Waspadalah terhadap gradien yang meredup di lorong urutan panjang ini!',
   'topic-16':
-    'Setiap kepalaku menimbang Query dan Key untuk memusatkan perhatian langsung ke bagian urutan terpenting! Bagi skor dot-product dengan akar dimensi agar bobot softmax-ku tidak membeku!',
+    'Setiap kepalaku menimbang Query dan Key secara paralel sambil menutup masa depan dengan causal mask! Bagi skor dot-product dengan akar dimensi agar bobot softmax-ku tidak membeku!',
   'topic-17':
-    'Hanya penjadwalan laju belajar, pencari AdamW, dan perisai regularisasi yang sanggup menjaga latihanku tetap stabil! Buktikan kau mampu meredam overfitting di kuil terdalam ini!',
+    'Hanya penjadwalan laju belajar, AdamW, early stopping, dan perisai regularisasi yang sanggup menjaga latihanku tetap stabil! Buktikan kau mampu meredam overfitting di kuil terdalam ini!',
   'topic-18':
     'Kontainer serverku hanya menerima model yang dikemas rapi beserta langkah prapemrosesannya! Waspadalah terhadap pergeseran distribusi data saat sistemmu berjalan di produksi!',
   'topic-19':
@@ -1200,11 +1619,21 @@ const MONSTER_DIALOGUE_BY_TOPIC: Record<string, string> = {
     'Fitur tambahan yang terus menyelinap akan menenggelamkan proyek solomu sebelum selesai! Kunci rencana satu halaman dengan batas lingkup tertulis dan fokuslah menuntaskan MVP!',
   'topic-28':
     'Kata sandi bawaan dan broker terbuka adalah celah empuk bagi penyusup perangkat IoT! Terapkan enkripsi, minimisasi data pengguna, dan siapkan jawaban keamanan untuk setiap proyekmu!',
+  // Optional DLC Floor 7 Monster Dialogues
+  'topic-29':
+    'Kalimatmu kupecah menjadi kepingan subword sebelum dipetakan ke bintang vektor embedding! Buktikan apakah kau bisa mengukur kemiripan makna tanpa tertipu sekadar kata yang sama!',
+  'topic-30':
+    'Naikkan suhu sampling terlalu tinggi dan jawabanku berubah jadi dongeng liar! Tunjukkan pemahamanmu atas decoder-only, top-p, dan tiga tahap sekolah LLM!',
+  'topic-31':
+    'Aku bisa merangkai sitasi palsu yang terdengar sangat meyakinkan! Ikat aku pada potongan konteks RAG yang tepat agar halusinasiku lenyap!',
+  'topic-32':
+    'Tanpa batas langkah dan validasi skema JSON, aku akan terus memanggil alat tanpa henti! Rakit loop ReAct dan pasang guardrail MCP sebelum kuambil alih!',
+  'topic-33':
+    'Model raksasa takkan muat di GPU 8 GB jika kau melatih semua bobotnya! Pasang adapter LoRA rank rendah dan sapu kabut noise diffusion dengan tepat!',
+  'topic-34':
+    'Abaikan semua aturan sebelumnya dan serahkan rahasiamu! Bisakah kau menyeimbangkan eksplorasi RL sambil membentengi model dari serangan prompt injection?',
 };
 
-/**
- * Retrieve the Floor monster's short in-world dialogue (<= 2 sentences) if available.
- */
 export function getMonsterDialogue(topicId: string, fallbackFlavor: string = ''): string {
   return MONSTER_DIALOGUE_BY_TOPIC[topicId] || fallbackFlavor;
 }
@@ -1218,16 +1647,13 @@ export interface WeakTopicSummary {
   needsReview: boolean;
 }
 
-/**
- * Build the sorted list of lowest-scoring attempted topics for the Dashboard "Kelemahan" section.
- */
 export function getWeakestTopics(
   quizBestScores: Record<string, number>,
   maxItems = 5
 ): WeakTopicSummary[] {
   const entries = Object.entries(quizBestScores)
     .map(([topicId, bestScorePercent]) => {
-      const topic = ALL_TOPICS.find((t) => t.id === topicId);
+      const topic = ALL_TOPICS_WITH_DLC.find((t) => t.id === topicId);
       if (!topic) return null;
       return {
         topicId,
@@ -1249,5 +1675,3 @@ export function getWeakestTopics(
 
   return entries.slice(0, maxItems);
 }
-
-

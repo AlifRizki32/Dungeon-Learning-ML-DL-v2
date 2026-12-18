@@ -1,32 +1,107 @@
-/* 16-bit Retro Pixel Dungeon Palette & Utilities */
+/* 16-bit Retro Pixel Dungeon Palette & Utilities (WCAG AA >= 4.5:1) */
 :root {
   --bg-abyss: #0d0a1a;
   --bg-dungeon: #16112b;
   --bg-panel: #1f193d;
   --bg-panel-inner: #2b2352;
-  --border-light: #5c4e99;
+  --border-light: #6d5db3;
   --border-dark: #080612;
   --text-cream: #f4f1ea;
-  --text-muted: #b3aad1;
+  --text-muted: #c0b8dd;
+  --text-subtle: #a8b3cf;
   --accent-green: #38d864;
   --accent-green-dark: #1d8a3d;
   --accent-gold: #f5b935;
   --accent-gold-dark: #a87312;
   --accent-red: #e83b47;
+  --accent-red-text: #ff6b7a;
   --accent-red-dark: #941923;
   --accent-cyan: #3ac5eb;
-  --accent-purple: #9b5de5;
+  --accent-purple: #c084fc;
 }
 
 .font-pixel {
   font-family: 'Press Start 2P', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  line-height: 1.5;
+  line-height: 1.55;
+}
+
+/* Enforce readable minimum 10px floor for Press Start 2P micro-labels across all views */
+.font-pixel.text-\[7px\],
+.font-pixel.text-\[8px\],
+.font-pixel.text-\[9px\] {
+  font-size: 10px;
 }
 
 .font-vt {
   font-family: 'VT323', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  line-height: 1.3;
+  line-height: 1.35;
   letter-spacing: 0.02em;
+}
+
+.font-reading {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  line-height: 1.65;
+  letter-spacing: 0.005em;
+}
+
+/* Comfortable Reading Mode: switches long-form study text, quizzes, lessons & chat to Plus Jakarta Sans
+   while preserving crisp Press Start 2P for RPG headings, levels, and badges. */
+body[data-reading-font="comfortable"] .font-vt {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  line-height: 1.65;
+  letter-spacing: 0.005em;
+}
+
+body[data-reading-font="comfortable"] .font-vt.text-sm {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+body[data-reading-font="comfortable"] .font-vt.text-base {
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+body[data-reading-font="comfortable"] .font-vt.text-lg {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+}
+
+body[data-reading-font="comfortable"] .font-vt.text-xl {
+  font-size: 1rem;
+  line-height: 1.65;
+}
+
+body[data-reading-font="comfortable"] .font-vt.text-2xl {
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+
+body[data-reading-font="comfortable"] .font-vt.text-3xl {
+  font-size: 1.375rem;
+  line-height: 1.45;
+}
+
+@media (min-width: 640px) {
+  body[data-reading-font="comfortable"] .font-vt.sm\:text-lg {
+    font-size: 0.95rem;
+    line-height: 1.65;
+  }
+
+  body[data-reading-font="comfortable"] .font-vt.sm\:text-xl {
+    font-size: 1.025rem;
+    line-height: 1.65;
+  }
+
+  body[data-reading-font="comfortable"] .font-vt.sm\:text-2xl {
+    font-size: 1.15rem;
+    line-height: 1.6;
+  }
+
+  body[data-reading-font="comfortable"] .font-vt.sm\:text-3xl {
+    font-size: 1.4rem;
+    line-height: 1.45;
+  }
 }
 
 .pixelated {
@@ -134,8 +209,10 @@
   background-position: 0px 2px, 4px 35px, 29px 31px, 34px 6px;
 }
 
-/* CRT Scanlines & Vignette (disabled when reduce-motion is active) */
+/* CRT Scanlines & Vignette: OFF by default; opt-in via body[data-crt="true"]
+   and always suppressed when reduce-motion is enabled. */
 .crt-overlay {
+  display: none;
   pointer-events: none;
   position: fixed;
   inset: 0;
@@ -143,17 +220,22 @@
   background:
     linear-gradient(
       rgba(18, 16, 16, 0) 50%,
-      rgba(0, 0, 0, 0.22) 50%
+      rgba(0, 0, 0, 0.16) 50%
     ),
     radial-gradient(
       circle at center,
-      transparent 60%,
-      rgba(5, 3, 12, 0.55) 100%
+      transparent 64%,
+      rgba(5, 3, 12, 0.42) 100%
     );
   background-size: 100% 4px, 100% 100%;
 }
 
+body[data-crt="true"] .crt-overlay {
+  display: block;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  body[data-crt="true"] .crt-overlay,
   .crt-overlay {
     display: none !important;
   }
@@ -163,17 +245,29 @@
   display: none !important;
 }
 
-/* Shimmering XP Bar effect */
-@keyframes xp-shimmer {
+/* GPU-composited Shimmering XP Bar effect (transform-only, zero background-position repaints) */
+@keyframes xp-shimmer-gpu {
   0% {
-    background-position: 0% 0%;
+    transform: translate3d(-48px, 0, 0);
   }
   100% {
-    background-position: 200% 0%;
+    transform: translate3d(0px, 0, 0);
   }
 }
 
 .xp-bar-fill {
+  position: relative;
+  overflow: hidden;
+  background-color: #38d864;
+}
+
+.xp-bar-fill::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: calc(100% + 48px);
   background: repeating-linear-gradient(
     90deg,
     #28b852 0px,
@@ -182,16 +276,21 @@
     #38d864 24px
   );
   background-size: 48px 100%;
-  animation: xp-shimmer 2.5s steps(8) infinite;
+  will-change: transform;
+  animation: xp-shimmer-gpu 2.5s steps(8) infinite;
+  pointer-events: none;
 }
 
-.reduce-motion .xp-bar-fill {
+.reduce-motion .xp-bar-fill::after,
+body[data-perf-mode="low"] .xp-bar-fill::after {
   animation: none;
+  will-change: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .xp-bar-fill {
+  .xp-bar-fill::after {
     animation: none;
+    will-change: auto;
   }
 }
 
@@ -220,6 +319,47 @@
   .tower-night-sky {
     transition: none;
   }
+}
+
+/* CSS Containment for long card grids & lists (off-screen paint/layout skip) */
+.perf-contain-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+/* Low-Spec / Hardware-Saving Mode: crisp flat retro surfaces, zero heavy filters/continuous paints */
+body[data-perf-mode="low"] .dungeon-wall-bg {
+  background-image: none;
+  background-color: var(--bg-abyss);
+}
+
+body[data-perf-mode="low"] .tower-night-sky {
+  background-image: none;
+  background-color: #110c24;
+  transition: none;
+}
+
+body[data-perf-mode="low"] .crt-overlay {
+  display: none !important;
+}
+
+body[data-perf-mode="low"] .animate-pulse,
+body[data-perf-mode="low"] .animate-bounce,
+body[data-perf-mode="low"] .animate-ping {
+  animation: none !important;
+}
+
+body[data-perf-mode="low"] [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body[data-perf-mode="low"] [class*="drop-shadow"] {
+  filter: none !important;
+}
+
+body[data-perf-mode="low"] .pixel-btn:hover:not(:disabled) {
+  filter: none;
 }
 
 /* Print stylesheet: shows ONLY the Piagam Penyelesai Peta Belajar certificate */
